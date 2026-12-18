@@ -31,7 +31,13 @@ class YoutubeStream {
     return null;
   }
 
-  static StreamInfo? _best(List<StreamInfo> streams) {
+  /// Generic over the stream subtype: `manifest.muxed` is a
+  /// `List<MuxedStreamInfo>` and `audioOnly` a `List<AudioOnlyStreamInfo>`.
+  /// A `List<StreamInfo>`-typed reducer throws a runtime [_TypeError] when
+  /// `reduce` checks the closure against the reified element type
+  /// (Dart generics are covariant), so the type parameter must follow
+  /// through to `reduce`.
+  static T? _best<T extends StreamInfo>(List<T> streams) {
     if (streams.isEmpty) return null;
     return streams.reduce((a, b) =>
         a.bitrate.bitsPerSecond >= b.bitrate.bitsPerSecond ? a : b);
@@ -43,7 +49,9 @@ class YoutubeStream {
     final yt = YoutubeExplode();
     try {
       final manifest = await _manifestWithMuxed(yt, videoId);
-      return _best(manifest?.muxed ?? const [])?.url;
+      final muxed = manifest?.muxed;
+      if (muxed == null || muxed.isEmpty) return null;
+      return _best(muxed)?.url;
     } catch (_) {
       return null;
     } finally {
