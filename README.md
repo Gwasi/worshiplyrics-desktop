@@ -7,8 +7,20 @@ official **supabase_flutter** client. It talks to the **same Supabase backend**
 as the website, so accounts, lyrics, chords, hymns, decks and the news feed are
 shared between web and desktop.
 
-> The sibling folder `../src` (this repo clone) is the React web app kept as
-> the reference spec for the port.
+> The React web app it mirrors lives in
+> [Gwasi/divine-melody](https://github.com/Gwasi/divine-melody).
+
+## Download
+
+Installers are attached to [Releases](../../releases):
+
+| Platform | File | Notes |
+|---|---|---|
+| macOS 11+ (Intel + Apple Silicon) | `WorshipLyrics-1.0.0-universal.dmg` | Ad-hoc signed — first run: right-click → **Open** |
+| Windows 10/11 x64 | `WorshipLyrics-1.0.0-windows-x64-setup.exe` | Inno Setup installer; bundles the SQLite engine |
+| Any (source) | `WorshipLyrics-1.0.0-windows-src.zip` | Full source kit for building locally |
+
+SHA-256 checksums for every asset are in `WorshipLyrics-1.0.0-checksums.txt`.
 
 ## Platforms
 
@@ -80,20 +92,38 @@ native/lib/
   system fonts (macOS ships Myanmar fonts; Padauk/Noto can be added for
   Windows/Linux if needed).
 
-### Known platform tradeoffs (no-webview constraint)
+### Platform notes (no-webview constraint)
 
-1. **YouTube playback**: the web embeds YouTube iframes. Native apps can't
-   embed without a webview, so videos show their thumbnail and open in the
-   system browser on tap (lyric view, posts, slideshow backgrounds).
-2. **Projector second window**: the web opens a popup and syncs via
-   BroadcastChannel. The native "Present on 2nd Screen" runs the fullscreen
-   `/present` page in the same window (move it to your second monitor /
-   fullscreen). Both views read the same in-process `SlideshowController`.
+1. **YouTube playback** is native everywhere: backgrounds, the lyric audio
+   player, and the news-feed player all render in-app. The one approved
+   browser layer is the IFrame player page, bundled in `assets/` and served
+   from an in-app loopback HTTP server (a `file://` origin makes YouTube
+   reject the embed with error 153). macOS uses `video_player`/AVFoundation;
+   Windows uses `media_kit` (mpv), which has no Windows-less alternative.
+2. **Second screen**: "Present On External Display" opens a real second
+   `NSWindow` driven by a second Flutter engine (`audienceMain` entry point),
+   while the main window keeps a PowerPoint-style presenter view (current +
+   next slide, notes, timer). Windows and Linux fall back to in-app
+   fullscreen — move the window to the projector and press F11-equivalent.
 3. **Email confirmation / password reset links** open in the browser (same as
    the web); after confirming, sign in inside the app.
-4. **Offline chord-sheet queue** (web's localStorage offline mode) is not
-   ported in v1 — the app is online-first like its Supabase backend.
+4. **Offline-first**: local SQLite cache, local saves, push-on-reconnect, plus
+   a pending-upload queue that parks image bytes in
+   `<app documents>/pending_uploads/` and swaps them for real URLs once the
+   network returns.
 
-## Build status
+## Building
 
-See `../BUILD_STATUS.md` for the latest integration/compile status.
+```sh
+flutter pub get
+
+# macOS (universal)
+flutter build macos --release
+
+# Windows (on a Windows machine, or via the CI workflow)
+powershell -ExecutionPolicy Bypass -File windows\build_installer.ps1
+```
+
+CI: `.github/workflows/build-windows.yml` and `build-macos.yml` rebuild both
+installers on GitHub runners (manual dispatch, or on a `v*` tag).
+
