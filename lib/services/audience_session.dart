@@ -1,0 +1,94 @@
+import 'package:flutter/services.dart';
+
+import '../state/slideshow_controller.dart';
+
+/// Drives the audience (external display) window — the second half of the
+/// PowerPoint-style presentation setup:
+///
+///  - the main window stays put and shows [PresenterView] (mini slide +
+///    controls) on the primary display;
+///  - the audience window (a second FlutterEngine, created natively by
+///    AppDelegate.swift) goes fullscreen on the external display and
+///    renders the actual slides.
+///
+/// Every SlideshowController change is pushed to the audience engine as a
+/// small state message; the audience resolves content from the same local
+/// cache and renders it with the shared PresentationStage.
+class AudienceSession {
+  AudienceSession._();
+
+  static const MethodChannel _channel =
+      MethodChannel('com.worshiplyrics/audience');
+
+  static SlideshowController? _bound;
+  static String Function()? _themeModeOf;
+  static bool _active = false;
+
+  static bool get isActive => _active;
+
+  /// Open the audience window and start mirroring [controller] to it.
+  /// [themeModeOf] is consulted on every push so the audience theme follows
+  /// the operator's current light/dark setting. Re-entrant safe: calling
+  /// start while a session is active just re-syncs (no double windows).
+  /// Returns false when the platform has no audience-window channel
+  /// (Windows/Linux) — callers should fall back to in-app fullscreen.
+  static Future<bool> start(
+    SlideshowController controller, {
+    required String Function() themeModeOf,
+  }) async {
+    if (_active && _bound == controller) {
+      _themeModeOf = themeModeOf;
+      _push();
+      return true;
+    }
+    await stop();
+    _themeModeOf = themeModeOf;
+    _bound = controller;
+    controller.addListener(_onChanged);
+    _active = true;
+    try {
+      await _channel.invokeMethod<bool>('open');
+    } catch (_) {
+      // Channel missing (non-macOS) — stay a single-window app.
+      _active = false;
+      _bound = null;
+      controller.removeListener(_onChanged);
+      return false;
+    }
+    _push();
+    return true;
+  }
+
+  static void _onChanged() => _push();
+
+  static void _push() {
+    final controller = _bound;
+    if (controller == null || !_active) return;
+    final entry = controller.current;
+    if (entry == null) return;
+    _channel
+        .invokeMethod<bool>('sync', {
+          'kind': entry.isDeck ? 'canvas' : 'lyric',
+          'id': entry.isDeck ? entry.canvas!.id : entry.lyric.id,
+          'customText': entry.customText,
+          'backgroundImage': entry.backgroundImage,
+          'slideIndex': controller.slideIndex,
+          'themeMode': _themeModeOf?.call() ?? 'dark',
+          'blackScreen': controller.blackScreen,
+        })
+        .catchError((_) => false);
+  }
+
+  /// Close the audience window and stop mirroring. Safe to call when no
+  /// session is active.
+  static Future<void> stop() async {
+    _bound?.removeListener(_onChanged);
+    _bound = null;
+    _themeModeOf = null;
+    if (!_active) return;
+    _active = false;
+    try {
+      await _channel.invokeMethod<bool>('close');
+    } catch (_) {}
+  }
+}

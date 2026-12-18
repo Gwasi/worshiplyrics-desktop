@@ -1,0 +1,73 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
+  /* Cover-fit the 16:9 player and crop chrome, like YouTubeBackground.tsx */
+  #player {
+    position: absolute; top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    width: 177.78vh; height: 56.25vw;
+    min-width: 100vw; min-height: 100vh;
+    border: 0; pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<div id="player"></div>
+<script>
+(function () {
+  var params = new URLSearchParams(location.search);
+  var vid = params.get('v') || '';
+  if (!vid) return;
+
+  // Same player as the web app: YouTube IFrame Player API (iframe_api),
+  // muted + looping + no chrome, restarted on end.
+  var tag = document.createElement('script');
+  tag.src = 'https://www.youtube.com/iframe_api';
+  document.head.appendChild(tag);
+
+  var player = null;
+  window.__wlError = null;
+  window.__wlPlayerState = function () {
+    try { return player ? player.getPlayerState() : null; } catch (e) { return 'err'; }
+  };
+  window.onYouTubeIframeAPIReady = function () {
+    player = new YT.Player('player', {
+      videoId: vid,
+      playerVars: {
+        autoplay: 1, mute: 1, controls: 0, loop: 1, playlist: vid,
+        playsinline: 1, modestbranding: 1, rel: 0, iv_load_policy: 3,
+        disablekb: 1, fs: 0, cc_load_policy: 0
+      },
+      events: {
+        onReady: function (e) {
+          try { e.target.mute(); e.target.playVideo(); } catch (err) {}
+        },
+        onError: function (e) { window.__wlError = e.data; },
+        onStateChange: function (e) {
+          // Restart on end (web parity) and retry if autoplay was blocked.
+          if (e.data === 0 || e.data === 2) {
+            try { e.target.playVideo(); } catch (err) {}
+          }
+        }
+      }
+    });
+    // Force playback a few times if the embedder blocked muted autoplay.
+    var tries = 0;
+    var timer = setInterval(function () {
+      tries++;
+      if (!player || tries > 15) { clearInterval(timer); return; }
+      try {
+        var s = player.getPlayerState();
+        if (s === 1 || s === 3) { clearInterval(timer); }
+        else { player.mute(); player.playVideo(); }
+      } catch (err) { clearInterval(timer); }
+    }, 1000);
+  };
+})();
+</script>
+</body>
+</html>

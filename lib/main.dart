@@ -1,0 +1,61 @@
+import 'dart:io' show Platform;
+
+import 'package:flutter/material.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:provider/provider.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:sqflite/sqflite.dart' show databaseFactory;
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import 'app.dart';
+import 'core/supabase_config.dart';
+import 'data/local_db.dart';
+import 'data/sync_service.dart';
+import 'services/pending_uploads.dart';
+import 'features/slideshow/audience_main.dart';
+
+/// Windows/Linux platform init: sqflite has no native implementation there
+/// (use the FFI one), and video_player has no Windows build (use the
+/// mpv-based media_kit engine).
+void initDesktopPlatformMedia() {
+  if (Platform.isWindows || Platform.isLinux) {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+    MediaKit.ensureInitialized();
+  }
+}
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  initDesktopPlatformMedia();
+  await Supabase.initialize(
+    url: SupabaseConfig.url,
+    anonKey: SupabaseConfig.publishableKey,
+  );
+  // Offline-first: open the local cache and start the sync engine before the
+  // UI loads, so the app is usable (and complete) without a network.
+  await LocalDb.instance.init();
+  SyncService.instance.start();
+  // Reconnect hook: swap parked offline uploads for real URLs after every
+  // successful sync, plus one sweep in case we launched online.
+  SyncService.instance.onSynced.add(PendingUploadsService.processOnce);
+  PendingUploadsService.processOnce();
+  runApp(const WorshipLyricsApp());
+}
+
+/// Secondary entry point for the audience (external display) window —
+/// PowerPoint-style presentations. AppDelegate.swift creates a second
+/// FlutterEngine and runs this entry point in it. Each engine has its own
+/// isolate, so the backend + local cache are re-initialised here (no sync
+/// engine: the audience window is read-only).
+@pragma('vm:entry-point')
+Future<void> audienceMain() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  initDesktopPlatformMedia();
+  await Supabase.initialize(
+    url: SupabaseConfig.url,
+    anonKey: SupabaseConfig.publishableKey,
+  );
+  await LocalDb.instance.init();
+  runApp(const AudienceApp());
+}

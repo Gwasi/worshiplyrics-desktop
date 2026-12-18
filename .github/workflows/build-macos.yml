@@ -1,0 +1,39 @@
+name: Build macOS DMG
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+jobs:
+  macos:
+    name: macOS universal DMG
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - run: flutter pub get
+
+      - run: flutter build macos --release
+
+      - name: Ad-hoc sign and package DMG
+        run: |
+          APP="build/macos/Build/Products/Release/WorshipLyrics.app"
+          codesign --force --deep --sign - \
+            --entitlements macos/Runner/Release.entitlements "$APP"
+          mkdir -p dist/dmg-staging
+          cp -R "$APP" dist/dmg-staging/
+          ln -s /Applications dist/dmg-staging/Applications
+          hdiutil create -volname WorshipLyrics \
+            -srcfolder dist/dmg-staging -ov -format UDZO \
+            dist/WorshipLyrics-macos-universal.dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WorshipLyrics-macos-universal-dmg
+          path: dist/*.dmg
+          if-no-files-found: error

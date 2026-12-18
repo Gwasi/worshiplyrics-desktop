@@ -1,0 +1,456 @@
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import '../models/canvas.dart';
+import '../models/content_models.dart';
+import '../services/content_services.dart';
+
+/// One resolved item ready for presentation. Mirrors the web slideshow
+/// pipeline: canvas decks are adapted into Lyrics-shaped entries whose
+/// sections are the deck slides (canvasToLyric in useSlideshowQueue.ts).
+class PresentationEntry {
+  PresentationEntry({
+    required this.queueItemId,
+    required this.lyric,
+    this.canvas,
+    this.customText,
+    this.backgroundImage,
+  });
+
+  final String queueItemId;
+  final Lyric lyric;
+
+  /// Non-null when the queue item is a deck (canvas) — rendered visually.
+  final Canvas? canvas;
+  String? customText;
+  String? backgroundImage;
+
+  bool get isDeck => canvas != null;
+}
+
+/// Number of presentation "slides" for an entry — mirrors `totalSlides` in
+/// SlideshowPresentation.tsx: decks show each deck slide (no title slide),
+/// lyrics show a title slide plus one slide per section.
+int presentationSlideCount(PresentationEntry entry) {
+  if (entry.isDeck) {
+    final n = entry.canvas?.slides.length ?? 0;
+    return n > 0 ? n : 1;
+  }
+  return entry.lyric.sections.length + 1;
+}
+
+/// Port of canvasToLyric (useSlideshowQueue.ts): each deck slide becomes
+/// one "section"; the presentation detects `__CANVAS_SLIDE__` content and
+/// renders slides visually instead of as text. Top-level so the audience
+/// (external display) window can rebuild deck entries too.
+Lyric canvasToLyric(Canvas canvas) {
+  final slides = canvas.slides;
+  return Lyric(
+    id: canvas.id,
+    title: canvas.title.isEmpty ? 'Untitled Deck' : canvas.title,
+    artist: 'Deck',
+    sections: [
+      for (var i = 0; i < slides.length; i++)
+        LyricSection(
+          id: slides[i].id,
+          name: 'Slide ${i + 1}',
+          content: '__CANVAS_SLIDE__',
+        ),
+    ],
+    isPublic: false,
+    userId: canvas.userId,
+    language: 'English',
+    createdAt: canvas.createdAt,
+    updatedAt: canvas.updatedAt,
+  );
+}
+
+/// Slideshow state — mirrors SlideshowContext + useSlideshowQueue.
+class SlideshowController extends ChangeNotifier {
+  SlideshowController() {
+    _loadCustomData();
+  }
+
+  final _client = Supabase.instance.client;
+  final _service = SlideshowService();
+
+  String? _userId;
+  List<SlideshowQueueItem> _queueRows = [];
+  final Map<String, PresentationEntry> _resolved = {};
+  List<PresentationEntry>? _directQueue; // "play now" transient queue
+
+  int currentIndex = 0;
+  bool isInSlideshow = false;
+  bool isProjectorMode = false;
+  bool isLoading = false;
+
+  /// Position inside the current entry: for decks this is the deck slide
+  /// index; for lyrics it is 0 = title slide, 1..n = sections. This is the
+  /// native equivalent of the web overlay's local `currentSlide` state —
+  /// it lives here (not in the widgets) so the in-app overlay and the
+  /// projector route always show the same slide. On web this value is
+  /// broadcast to /present over a BroadcastChannel as `{type:'state',
+  /// lyricIndex, slide}` (src/lib/presenterChannel.ts); natively both
+  /// views watch this same controller instance, so notifyListeners is the
+  /// sync channel and no message passing is needed.
+  int slideIndex = 0;
+
+  /// "Go dark" toggle (operator control, addition beyond the web overlay).
+  bool blackScreen = false;
+
+  final Map<String, Map<String, dynamic>> _customData = {};
+
+  List<PresentationEntry> get queue => _directQueue ?? _resolvedEntries;
+  List<PresentationEntry> get _resolvedEntries =>
+      _queueRows
+          .map((r) => _resolved[r.id])
+          .whereType<PresentationEntry>()
+          .toList();
+
+  PresentationEntry? get current =>
+      currentIndex >= 0 && currentIndex < queue.length
+          ? queue[currentIndex]
+          : null;
+
+  bool get hasQueue => queue.isNotEmpty;
+
+  // -------------------------------------------------------------------------
+  // Binding & loading
+  // -------------------------------------------------------------------------
+
+  Future<void> bindUser(String? userId) async {
+    if (_userId == userId) return;
+    _userId = userId;
+    if (userId == null) {
+      _queueRows = [];
+      _resolved.clear();
+      notifyListeners();
+      return;
+    }
+    await loadQueue();
+  }
+
+  Future<void> loadQueue() async {
+    final userId = _userId;
+    if (userId == null) return;
+    isLoading = true;
+    notifyListeners();
+    try {
+      _queueRows = await _service.fetchQueue(userId);
+      _resolved.clear();
+      // Resolve each queue item's content.
+      for (final row in _queueRows) {
+        final entry = await _resolveRow(row);
+        if (entry != null) _resolved[row.id] = entry;
+      }
+    } finally {
+      isLoading = false;
+      _clampToQueue();
+      notifyListeners();
+    }
+  }
+
+  Future<PresentationEntry?> _resolveRow(SlideshowQueueItem row) async {
+    final custom = _customData[row.id];
+    if (row.itemType == 'canvas' && row.canvasId != null) {
+      final canvas =
+          await _client
+              .from('canvases')
+              .select('*')
+              .eq('id', row.canvasId!)
+              .maybeSingle();
+      if (canvas == null) return null;
+      final c = Canvas.fromRow(canvas);
+      return PresentationEntry(
+        queueItemId: row.id,
+        lyric: _canvasToLyric(c),
+        canvas: c,
+        customText: custom?['customText'] as String?,
+        backgroundImage:
+            (custom?['backgroundImage'] as String?) ?? row.backgroundImage,
+      );
+    }
+    if (row.lyricsId != null) {
+      final lyric = await LyricsService().byId(row.lyricsId!);
+      if (lyric == null) return null;
+      return PresentationEntry(
+        queueItemId: row.id,
+        lyric: lyric,
+        customText: custom?['customText'] as String?,
+        backgroundImage:
+            (custom?['backgroundImage'] as String?) ?? row.backgroundImage,
+      );
+    }
+    return null;
+  }
+
+  /// Port of canvasToLyric — see the top-level [canvasToLyric].
+  Lyric _canvasToLyric(Canvas canvas) => canvasToLyric(canvas);
+
+  // -------------------------------------------------------------------------
+  // Custom per-item data (localStorage 'slideshow_custom_data' on web)
+  // -------------------------------------------------------------------------
+
+  Future<void> _loadCustomData() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(SlideshowService.customDataKey);
+    if (raw != null) {
+      try {
+        final map = jsonDecode(raw) as Map<String, dynamic>;
+        _customData.addAll(
+          map.map((k, v) => MapEntry(k, Map<String, dynamic>.from(v as Map))),
+        );
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _saveCustomData() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      SlideshowService.customDataKey,
+      jsonEncode(_customData),
+    );
+  }
+
+  Future<void> setCustomData(
+    String queueItemId, {
+    String? customText,
+    String? backgroundImage,
+  }) async {
+    _customData[queueItemId] = {
+      if (customText != null) 'customText': customText,
+      if (backgroundImage != null) 'backgroundImage': backgroundImage,
+    };
+    await _saveCustomData();
+    final entry = _resolved[queueItemId];
+    if (entry != null) {
+      entry.customText = customText ?? entry.customText;
+      entry.backgroundImage = backgroundImage ?? entry.backgroundImage;
+    }
+    notifyListeners();
+  }
+
+  // -------------------------------------------------------------------------
+  // Queue mutations (DB-backed)
+  // -------------------------------------------------------------------------
+
+  Future<void> addLyricToSlideshow(
+    Lyric lyric, {
+    String? backgroundImage,
+  }) async {
+    final userId = _userId;
+    if (userId == null) return;
+    if (_queueRows.any((r) => r.lyricsId == lyric.id)) return;
+    await _service.add(
+      userId: userId,
+      itemType: 'lyrics',
+      lyricsId: lyric.id,
+      position: _queueRows.length,
+    );
+    if (backgroundImage != null) {
+      // backgroundImage is stored on the row via custom data locally; mirror
+      // web behaviour which stores it in localStorage custom data.
+    }
+    await loadQueue();
+  }
+
+  Future<void> addCanvasToSlideshow(Canvas canvas) async {
+    final userId = _userId;
+    if (userId == null) return;
+    if (_queueRows.any((r) => r.canvasId == canvas.id)) return;
+    await _service.add(
+      userId: userId,
+      itemType: 'canvas',
+      canvasId: canvas.id,
+      position: _queueRows.length,
+    );
+    await loadQueue();
+  }
+
+  Future<void> removeFromSlideshow(String lyricOrCanvasId) async {
+    final row = _queueRows.firstWhereOrNullId(lyricOrCanvasId);
+    if (row == null) return;
+    final removedIndex = _queueRows.indexOf(row);
+    if (removedIndex <= currentIndex && currentIndex > 0) {
+      currentIndex--;
+    }
+    await _service.remove(row.id);
+    await loadQueue();
+  }
+
+  Future<void> clearSlideshow() async {
+    final userId = _userId;
+    if (userId == null) return;
+    currentIndex = 0;
+    slideIndex = 0;
+    await _service.clear(userId);
+    await loadQueue();
+  }
+
+  Future<void> reorder(int oldIndex, int newIndex) async {
+    final rows = List<SlideshowQueueItem>.of(_queueRows);
+    final item = rows.removeAt(oldIndex);
+    rows.insert(newIndex, item);
+    _queueRows = rows;
+    notifyListeners();
+    await _service.updatePositions(rows.map((r) => r.id).toList());
+  }
+
+  // -------------------------------------------------------------------------
+  // Presentation controls (SlideshowContext)
+  //
+  // Native sync note: the web app mirrors operator↔projector state over a
+  // BroadcastChannel (`{type:'state', lyricIndex, slide}`, presenterChannel
+  // .ts). Both native views (SlideshowPresentationOverlay and ProjectorPage)
+  // read this same controller, so currentIndex/slideIndex/blackScreen are
+  // the single source of truth and ChangeNotifier does the "broadcasting".
+  // -------------------------------------------------------------------------
+
+  /// Jump to a queue entry; resets to its first slide (web resets
+  /// `currentSlide` whenever `currentLyricIndex` changes).
+  void setCurrentIndex(int index) {
+    final q = queue;
+    if (q.isEmpty) {
+      currentIndex = 0;
+      slideIndex = 0;
+    } else {
+      currentIndex = _clampInt(index, 0, q.length - 1);
+      slideIndex = 0;
+    }
+    notifyListeners();
+  }
+
+  /// Set the slide position inside the current entry (deck slide, or lyric
+  /// title/section). Clamped to the entry's slide count.
+  void setSlideIndex(int index) {
+    final entry = current;
+    if (entry == null) return;
+    slideIndex = _clampInt(index, 0, presentationSlideCount(entry) - 1);
+    notifyListeners();
+  }
+
+  void startSlideshow() {
+    if (queue.isNotEmpty) {
+      isInSlideshow = true;
+      notifyListeners();
+    }
+  }
+
+  void playNow(List<PresentationEntry> entries) {
+    if (entries.isEmpty) return;
+    _directQueue = entries;
+    currentIndex = 0;
+    slideIndex = 0;
+    isInSlideshow = true;
+    notifyListeners();
+  }
+
+  void endSlideshow() {
+    isInSlideshow = false;
+    _directQueue = null;
+    slideIndex = 0;
+    blackScreen = false;
+    notifyListeners();
+  }
+
+  void startProjectorPresentation() {
+    if (queue.isNotEmpty) {
+      isProjectorMode = true;
+      notifyListeners();
+    }
+  }
+
+  void endProjectorPresentation() {
+    isProjectorMode = false;
+    notifyListeners();
+  }
+
+  void nextLyric() {
+    if (currentIndex < queue.length - 1) {
+      currentIndex++;
+      slideIndex = 0;
+      notifyListeners();
+    }
+  }
+
+  void previousLyric() {
+    if (currentIndex > 0) {
+      currentIndex--;
+      slideIndex = 0;
+      notifyListeners();
+    }
+  }
+
+  /// Next slide within the current entry; past the last slide, advance to
+  /// the next queue entry (port of goNext in SlideshowPresentation.tsx).
+  void goNext() {
+    final entry = current;
+    if (entry == null) return;
+    if (slideIndex < presentationSlideCount(entry) - 1) {
+      slideIndex++;
+      notifyListeners();
+    } else {
+      nextLyric();
+    }
+  }
+
+  /// Previous slide; before the first slide, go to the previous entry and
+  /// land on its LAST slide (port of goPrev + goToLastSlideRef in
+  /// SlideshowPresentation.tsx).
+  void goPrevious() {
+    final entry = current;
+    if (entry == null) return;
+    if (slideIndex > 0) {
+      slideIndex--;
+      notifyListeners();
+    } else if (currentIndex > 0) {
+      currentIndex--;
+      final prev = current;
+      slideIndex = prev == null ? 0 : presentationSlideCount(prev) - 1;
+      notifyListeners();
+    }
+  }
+
+  void setBlackScreen(bool value) {
+    if (blackScreen == value) return;
+    blackScreen = value;
+    notifyListeners();
+  }
+
+  void toggleBlackScreen() => setBlackScreen(!blackScreen);
+
+  /// Keep currentIndex/slideIndex valid after queue mutations/reloads.
+  void _clampToQueue() {
+    final q = queue;
+    if (q.isEmpty) {
+      currentIndex = 0;
+      slideIndex = 0;
+      return;
+    }
+    if (currentIndex >= q.length) currentIndex = q.length - 1;
+    if (currentIndex < 0) currentIndex = 0;
+    final entry = current;
+    if (entry != null) {
+      final max = presentationSlideCount(entry) - 1;
+      if (slideIndex > max) slideIndex = max;
+      if (slideIndex < 0) slideIndex = 0;
+    }
+  }
+}
+
+extension on List<SlideshowQueueItem> {
+  SlideshowQueueItem? firstWhereOrNullId(String id) {
+    for (final r in this) {
+      if (r.lyricsId == id || r.canvasId == id || r.id == id) return r;
+    }
+    return null;
+  }
+}
+
+/// Typed int clamp (`num.clamp` returns `num`, which is unusable for int
+/// fields without this).
+int _clampInt(int value, int min, int max) =>
+    value < min ? min : (value > max ? max : value);

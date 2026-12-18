@@ -1,0 +1,46 @@
+name: Build Windows installer
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+jobs:
+  windows:
+    name: Windows installer (x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - run: flutter pub get
+
+      - run: flutter build windows --release
+
+      - name: Bundle sqlite3.dll (Windows FFI database engine)
+        shell: pwsh
+        run: |
+          $rel = "build\windows\x64\runner\Release"
+          $dll = Join-Path $rel 'sqlite3.dll'
+          if (-not (Test-Path $dll)) {
+            $zip = Join-Path $env:RUNNER_TEMP 'sqlite.zip'
+            Invoke-WebRequest -Uri 'https://www.sqlite.org/2025/sqlite-dll-win-x64-3550000.zip' -OutFile $zip
+            Expand-Archive -Path $zip -DestinationPath $rel -Force
+          }
+
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Compile installer
+        shell: pwsh
+        run: |
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" windows\installer.iss
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WorshipLyrics-windows-x64-setup
+          path: dist/*.exe
+          if-no-files-found: error
