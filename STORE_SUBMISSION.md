@@ -161,18 +161,11 @@ Removing it makes the package unable to start.
 
 Paste this justification:
 
-> WorshipLyrics.me is a native Win32 desktop application built with Flutter and
-> packaged as MSIX using the standard `Windows.FullTrustApplication` entry
-> point, which the MSIX packaging model requires for any non-UWP desktop app.
-> The full-trust process is needed so the app can: render with its own graphics
-> engine (Impeller/Direct3D) instead of XAML; play video and audio through the
-> bundled libmpv engine; keep its offline-first SQLite cache in the user's local
-> AppData folder; and open a second, full-screen presentation window on an
-> external display for church projection. The app uses no restricted Win32
-> APIs, installs no services or drivers, does not modify system settings, and
-> does not run at startup. `runFullTrust` is declared solely because it is
-> mandatory for launching a packaged Win32 desktop app; removing it would
-> prevent the app from starting at all.
+> Flutter/Win32 desktop app packaged as MSIX via
+> `Windows.FullTrustApplication`, which requires `runFullTrust`. Needed for
+> native Direct3D rendering, libmpv video playback, the AppData SQLite cache
+> and a full-screen second-display window. No services, drivers, startup tasks
+> or restricted APIs.
 
 ## Review-risk notes for this app
 
