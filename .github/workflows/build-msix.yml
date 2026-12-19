@@ -1,0 +1,73 @@
+name: Build Microsoft Store MSIX
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+jobs:
+  msix:
+    name: Store MSIX package (x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Partner Center -> Product identity -> three values. Set them once as
+      # repository variables (Settings -> Secrets and variables -> Actions ->
+      # Variables). See STORE_SUBMISSION.md.
+      - name: Require Store identity variables
+        shell: pwsh
+        env:
+          MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          $missing = @()
+          foreach ($v in 'MSIX_IDENTITY_NAME', 'MSIX_PUBLISHER', 'MSIX_PUBLISHER_DISPLAY_NAME') {
+            if (-not [Environment]::GetEnvironmentVariable($v)) { $missing += $v }
+          }
+          if ($missing.Count -gt 0) {
+            Write-Host "::error::Missing repository variables: $($missing -join ', '). Copy them from Partner Center -> Product identity (see STORE_SUBMISSION.md) into Settings -> Secrets and variables -> Actions -> Variables."
+            exit 1
+          }
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - run: flutter pub get
+
+      - run: flutter build windows --release
+
+      - name: Bundle sqlite3.dll (Windows FFI database engine)
+        shell: pwsh
+        run: |
+          $rel = "build\windows\x64\runner\Release"
+          $dll = Join-Path $rel 'sqlite3.dll'
+          if (-not (Test-Path $dll)) {
+            $zip = Join-Path $env:RUNNER_TEMP 'sqlite.zip'
+            Invoke-WebRequest -Uri 'https://www.sqlite.org/2025/sqlite-dll-win-x64-3550000.zip' -OutFile $zip
+            Expand-Archive -Path $zip -DestinationPath $rel -Force
+          }
+
+      # --store + --sign-msix false: the Microsoft Store re-signs certified
+      # packages with its own certificate, so no code-signing cert is needed.
+      # The publisher / identity values must match Partner Center exactly.
+      - name: Create Store MSIX (unsigned — Store signs after certification)
+        shell: pwsh
+        env:
+          MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          dart run msix:create --build-windows false --store --sign-msix false --install-certificate false `
+            --identity-name "$env:MSIX_IDENTITY_NAME" `
+            --publisher "$env:MSIX_PUBLISHER" `
+            --publisher-display-name "$env:MSIX_PUBLISHER_DISPLAY_NAME" `
+            --output-path dist --output-name "WorshipLyrics-1.0.0-windows-x64"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WorshipLyrics-windows-x64-msix
+          path: dist/*.msix
+          if-no-files-found: error

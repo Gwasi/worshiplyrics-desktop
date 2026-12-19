@@ -126,4 +126,7 @@ powershell -ExecutionPolicy Bypass -File windows\build_installer.ps1
 
 CI: `.github/workflows/build-windows.yml` and `build-macos.yml` rebuild both
 installers on GitHub runners (manual dispatch, or on a `v*` tag).
+`build-msix.yml` produces the **Microsoft Store MSIX** — see
+[`STORE_SUBMISSION.md`](STORE_SUBMISSION.md) (free developer account, Microsoft
+signs the package, no code-signing certificate needed).
 
