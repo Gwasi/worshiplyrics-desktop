@@ -35,8 +35,11 @@ class VideoBackground extends StatefulWidget {
   final bool muted;
   final bool loop;
 
+  // Accepts watch?v= (with any leading params), youtu.be, /embed/, /shorts/,
+  // /live/, /v/ and music.youtube.com — the canvas editor's parser accepts
+  // Shorts links too, so this must not be stricter than it.
   static final RegExp _youtube = RegExp(
-      r'(?:youtube\.com\/(?:[^\/\n\s]+\/\S+\/|(?:v|e(?:mbed)?)\/|\S*?[?&]v=)|youtu\.be\/)([A-Za-z0-9_-]{11})');
+      r'(?:youtube(?:-nocookie)?\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/|live\/|v\/)|youtu\.be\/)([A-Za-z0-9_-]{11})');
   static final RegExp _videoFile =
       RegExp(r'\.(mp4|webm|mov|m4v)(\?.*)?$', caseSensitive: false);
 
@@ -80,12 +83,24 @@ class _VideoBackgroundState extends State<VideoBackground> {
   /// layer in [build] and needs no resolution here.
   Future<void> _resolve() async {
     final ytId = _youtubeId;
+    debugLog('resolve "${widget.url}" ytId=$ytId os=${Platform.operatingSystem} '
+        '${Platform.operatingSystemVersion}');
     if (ytId != null) {
-      if (Platform.isMacOS) return; // webview layer handles YouTube
-      // Windows/Linux: play the extracted muxed stream natively (mpv);
-      // adaptive-only videos fall through to the fallback.
-      final url = await YoutubeStream.muxedStream(ytId);
+      if (Platform.isMacOS) {
+        debugLog('macOS: YouTube handled by the webview layer');
+        return;
+      }
+      // Windows/Linux: mpv. Video-only first — a muted background needs no
+      // audio, and video-only formats are higher resolution than the muxed
+      // ones. Muxed is the fallback for videos without adaptive streams.
+      var url = await YoutubeStream.videoStream(ytId);
+      debugLog('video-only stream: ${_describe(url)}');
       if (url == null) {
+        url = await YoutubeStream.muxedStream(ytId);
+        debugLog('muxed stream: ${_describe(url)}');
+      }
+      if (url == null) {
+        debugLog('no playable stream — showing fallback');
         if (mounted) setState(() => _failed = true);
         return;
       }
@@ -119,24 +134,65 @@ class _VideoBackgroundState extends State<VideoBackground> {
     setState(() => _failed = true);
   }
 
-  Future<void> _playWithMediaKit(Uri url) async {
+  static String _describe(Uri? url) => url == null
+      ? 'none'
+      : '${url.host} (${url.toString().length} chars)';
+
+  Future<void> _playWithMediaKit(Uri url,
+      {bool hardwareAcceleration = true}) async {
+    Player? p;
     try {
-      final p = Player();
+      p = Player();
       _mp = p;
-      _mpVideo = VideoController(p);
+      _mpVideo = VideoController(
+        p,
+        configuration: VideoControllerConfiguration(
+            enableHardwareAcceleration: hardwareAcceleration),
+      );
+      p.stream.error.listen((e) => debugLog('mpv error: $e'));
+      p.stream.log.listen((e) {
+        if (e.level == 'error' || e.level == 'warn' || e.level == 'fatal') {
+          debugLog('mpv ${e.level}: ${e.prefix}: ${e.text}');
+        }
+      });
       if (widget.muted) await p.setVolume(0);
       if (widget.loop) await p.setPlaylistMode(PlaylistMode.loop);
+      debugLog('mpv opening (hw=$hardwareAcceleration)');
       await p.open(Media(url.toString()), play: true);
+      debugLog('mpv open returned: playing=${p.state.playing} '
+          'buffering=${p.state.buffering}');
       if (!mounted) {
-        p.dispose();
+        await p.dispose();
         _mp = null;
+        _mpVideo = null;
         return;
       }
       setState(() {});
-    } catch (e) {
-      debugLog('media_kit background failed: $e');
+      // Hardware decoding can fail on some Windows GPUs/VMs: the clock runs
+      // but video params stay empty, so the layer renders black. Detect that
+      // and retry in software before falling back to the thumbnail.
+      await Future<void>.delayed(const Duration(seconds: 3));
+      if (!mounted || _mp != p) return;
+      final w = p.state.videoParams.w ?? 0;
+      final h = p.state.videoParams.h ?? 0;
+      debugLog('mpv videoParams=${w}x$h pixfmt=${p.state.videoParams.pixelformat}');
+      if (w == 0 && hardwareAcceleration) {
+        debugLog('no video decoded with hardware acceleration — retrying software');
+        _mp = null;
+        _mpVideo = null;
+        await p.dispose();
+        await _playWithMediaKit(url, hardwareAcceleration: false);
+        return;
+      }
+      if (w == 0) {
+        debugLog('no video decoded in software either — showing fallback');
+        if (mounted) setState(() => _failed = true);
+      }
+    } catch (e, st) {
+      debugLog('media_kit background failed: $e\n$st');
       _mp?.dispose();
       _mp = null;
+      _mpVideo = null;
       if (mounted) setState(() => _failed = true);
     }
   }

@@ -43,6 +43,26 @@ class YoutubeStream {
         a.bitrate.bitsPerSecond >= b.bitrate.bitsPerSecond ? a : b);
   }
 
+  /// Best video-only stream (no audio) — used for muted slideshow
+  /// backgrounds: higher resolution than the muxed formats and no audio
+  /// device involvement. MP4/H.264 is preferred because every Windows
+  /// hardware decoder handles it.
+  static Future<Uri?> videoStream(String videoId) async {
+    final yt = YoutubeExplode();
+    try {
+      final manifest = await yt.videos.streams.getManifest(videoId);
+      final video = manifest.videoOnly;
+      if (video.isEmpty) return null;
+      final mp4 =
+          video.where((s) => s.container == StreamContainer.mp4).toList();
+      return _best(mp4.isNotEmpty ? mp4 : video)?.url;
+    } catch (_) {
+      return null;
+    } finally {
+      yt.close();
+    }
+  }
+
   /// Highest-quality muxed (audio+video) stream, or null when YouTube
   /// only offers adaptive streams for this video.
   static Future<Uri?> muxedStream(String videoId) async {
