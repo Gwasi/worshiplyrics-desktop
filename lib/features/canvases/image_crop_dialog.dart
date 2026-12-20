@@ -2,6 +2,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import '../../models/canvas.dart';
+import '../../services/image_cache.dart';
 
 /// Port of src/components/ImageCropDialog.tsx — in-app crop dialog for image
 /// elements. Drag the rectangle to move it, drag a corner to resize. Values
@@ -174,7 +175,8 @@ class _ImageCropDialogState extends State<ImageCropDialog> {
                                 child: Opacity(
                                   opacity: 0.4,
                                   child: CachedNetworkImage(
-                                    imageUrl: widget.el.url,
+                                                                        cacheManager: AppImageCache.instance,
+                                                                        imageUrl: widget.el.url,
                                     fit: BoxFit.contain,
                                     errorWidget: (_, _, _) =>
                                         const SizedBox.shrink(),
@@ -336,7 +338,8 @@ class _CroppedPreview extends StatelessWidget {
               width: iw,
               height: ih,
               child: CachedNetworkImage(
-                imageUrl: url,
+                                cacheManager: AppImageCache.instance,
+                                imageUrl: url,
                 fit: BoxFit.fill,
                 errorWidget: (_, _, _) => const SizedBox.shrink(),
               ),

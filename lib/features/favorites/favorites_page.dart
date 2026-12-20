@@ -8,6 +8,8 @@ import '../../services/auth_service.dart';
 import '../../services/content_services.dart';
 import '../../services/platform_services.dart';
 import '../../widgets/app_page.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import '../../services/image_cache.dart';
 
 /// Port of src/pages/Favorites.tsx — favorite chord sheets and lyrics.
 class FavoritesPage extends StatefulWidget {
@@ -206,12 +208,13 @@ class _FavoritesPageState extends State<FavoritesPage> {
                   leading: _thumbnail(lyric.youtubeUrl) != null
                       ? ClipRRect(
                           borderRadius: BorderRadius.circular(4),
-                          child: Image.network(
-                            _thumbnail(lyric.youtubeUrl)!,
+                          child: CachedNetworkImage(
+                            cacheManager: AppImageCache.instance,
+                            imageUrl: _thumbnail(lyric.youtubeUrl)!,
                             width: 64,
                             height: 36,
                             fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) =>
+                            errorWidget: (_, _, _) =>
                                 const Icon(Icons.article_outlined),
                           ),
                         )

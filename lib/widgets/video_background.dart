@@ -12,6 +12,7 @@ import 'package:video_player/video_player.dart';
 
 import '../services/app_log.dart';
 import '../services/youtube_stream.dart';
+import '../services/image_cache.dart';
 
 /// Native background media for slides:
 ///  - **YouTube URLs** play through a dedicated webview layer (the browser
@@ -91,15 +92,14 @@ class _VideoBackgroundState extends State<VideoBackground> {
         debugLog('macOS: YouTube handled by the webview layer');
         return;
       }
-      // Windows/Linux: mpv. Video-only first — a muted background needs no
-      // audio, and video-only formats are higher resolution than the muxed
-      // ones. Muxed is the fallback for videos without adaptive streams.
-      var url = await YoutubeStream.videoStream(ytId);
-      debugLog('video-only stream: ${_describe(url)}');
-      if (url == null) {
-        url = await YoutubeStream.muxedStream(ytId);
-        debugLog('muxed stream: ${_describe(url)}');
-      }
+      // Windows/Linux: mpv. One extraction yields every stream: video-only
+      // first (muted background, higher resolution, no audio device), muxed
+      // as the fallback.
+      final streams = await YoutubeStream.resolve(ytId);
+      final url = streams.videoOnly ?? streams.muxed;
+      debugLog('background stream: ${_describe(url)} '
+          '(muxed=${streams.muxed != null} '
+          'videoOnly=${streams.videoOnly != null})');
       if (url == null) {
         debugLog('no playable stream — showing fallback');
         if (mounted) setState(() => _failed = true);
@@ -459,7 +459,8 @@ class DimmedVideoThumbnail extends StatelessWidget {
     return Opacity(
       opacity: 0.55,
       child: CachedNetworkImage(
-        imageUrl: 'https://img.youtube.com/vi/$id/hqdefault.jpg',
+                cacheManager: AppImageCache.instance,
+                imageUrl: 'https://img.youtube.com/vi/$id/hqdefault.jpg',
         fit: BoxFit.cover,
         errorWidget: (_, _, _) => const SizedBox.shrink(),
       ),

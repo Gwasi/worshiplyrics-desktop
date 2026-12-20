@@ -12,6 +12,7 @@ import '../../models/canvas.dart' as deck;
 import '../../state/slideshow_controller.dart';
 import '../../widgets/video_background.dart';
 import '../canvases/canvas_stage.dart';
+import '../../services/image_cache.dart';
 
 /// Shared presentation surface used by both [SlideshowPresentationOverlay]
 /// (in-app fullscreen) and ProjectorPage (/present).
@@ -75,6 +76,12 @@ class _PresentationStageState extends State<PresentationStage> {
     final count = presentationSlideCount(entry);
     final slide = _clampInt(widget.slideIndex, 0, count - 1);
     final position = _position(widget.entryIndex, slide);
+
+    // Warm the disk cache for the next slide's still images so advancing
+    // shows them immediately instead of downloading mid-slide.
+    if (slide + 1 < count) {
+      AppImageCache.prefetch(_stillImageUrls(entry, slide + 1));
+    }
 
     // Background media only applies to lyric entries; deck slides paint
     // their own backgrounds inside CanvasSlideView.
@@ -455,7 +462,9 @@ class _DimmedThumbnail extends StatelessWidget {
 Widget _networkOrFileImage(String url) {
   if (url.startsWith('http://') || url.startsWith('https://')) {
     return CachedNetworkImage(
-      imageUrl: url,
+            cacheManager: AppImageCache.instance,
+            imageUrl: url,
+            memCacheWidth: 2560,
       fit: BoxFit.cover,
       width: double.infinity,
       height: double.infinity,
@@ -515,6 +524,31 @@ String _stripHtml(String html) {
 /// Resolved lyric background URL — web: `background_url ||
 /// queueItem.backgroundImage`. The controller already folds the queue row's
 /// backgroundImage into entry.backgroundImage (custom data wins).
+/// Remote still images shown on a slide (background + image elements, not
+/// videos/YouTube) — used to warm the image cache for the next slide.
+Iterable<String> _stillImageUrls(PresentationEntry entry, int slide) sync* {
+  bool isStill(String? u) =>
+      u != null &&
+      (u.startsWith('http://') || u.startsWith('https://')) &&
+      youtubeIdFromUrl(u) == null &&
+      !_isVideoFileUrl(u);
+
+  if (entry.isDeck) {
+    final canvas = entry.canvas;
+    if (canvas == null || canvas.slides.isEmpty) return;
+    final idx = _clampInt(slide, 0, canvas.slides.length - 1);
+    final s = canvas.slides[idx];
+    final bg = s.background.imageUrl;
+    if (isStill(bg)) yield bg!;
+    for (final el in s.elements) {
+      if (el is deck.CanvasImageElement && isStill(el.url)) yield el.url;
+    }
+  } else {
+    final bg = _lyricBackgroundUrl(entry);
+    if (isStill(bg)) yield bg!;
+  }
+}
+
 String? _lyricBackgroundUrl(PresentationEntry entry) {
   final fromLyric = entry.lyric.backgroundUrl?.trim();
   if (fromLyric != null && fromLyric.isNotEmpty) return fromLyric;

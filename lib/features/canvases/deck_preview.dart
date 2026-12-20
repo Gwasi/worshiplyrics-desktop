@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../models/canvas.dart';
 import 'canvas_stage.dart';
+import '../../services/image_cache.dart';
 
 /// Inline deck player — port of src/components/DeckPreview.tsx. Plays the
 /// deck inside its own container (card thumbnail, DeckView stage): auto
@@ -107,7 +108,8 @@ class _DeckPreviewOverlayState extends State<DeckPreviewOverlay> {
                 child: Opacity(
                   opacity: 0.85,
                   child: CachedNetworkImage(
-                    imageUrl: youtubeThumbnailUrl(
+                                        cacheManager: AppImageCache.instance,
+                                        imageUrl: youtubeThumbnailUrl(
                         youtubeIdFromUrl(slide.background.youtubeUrl)!),
                     fit: BoxFit.cover,
                     errorWidget: (_, _, _) => const SizedBox.shrink(),

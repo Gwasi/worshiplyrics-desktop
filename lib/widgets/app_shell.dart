@@ -14,6 +14,7 @@ import '../state/theme_controller.dart';
 import 'slideshow_presentation_overlay.dart';
 import 'slideshow_queue_sidebar.dart';
 import 'theme_toggle.dart';
+import '../services/image_cache.dart';
 
 /// App shell — mirrors AppContent in src/App.tsx: sticky header, page
 /// content, footer (inside pages) and the fixed bottom menu bar. The header
@@ -201,7 +202,8 @@ class _HeaderLogo extends StatelessWidget {
     Widget image;
     if (logoUrl.startsWith('http')) {
       image = CachedNetworkImage(
-        imageUrl: logoUrl,
+                cacheManager: AppImageCache.instance,
+                imageUrl: logoUrl,
         width: 32,
         height: 32,
         fit: BoxFit.cover,

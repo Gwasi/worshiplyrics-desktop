@@ -11,6 +11,8 @@ import '../../models/content_models.dart';
 import '../../services/auth_service.dart';
 import '../../services/content_services.dart';
 import '../../widgets/app_page.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import '../../services/image_cache.dart';
 
 /// Port of src/pages/Profile.tsx — own profile (photo, name, status,
 /// password, my lyrics & chord sheets tabs) and public profile view for
@@ -349,9 +351,11 @@ class _ProfilePageState extends State<ProfilePage> {
               fit: StackFit.expand,
               children: [
                 if (thumb != null)
-                  Image.network(thumb,
+                  CachedNetworkImage(
+                      cacheManager: AppImageCache.instance,
+                      imageUrl: thumb,
                       fit: BoxFit.cover,
-                      errorBuilder: (_, _, _) => const SizedBox.shrink()),
+                      errorWidget: (_, _, _) => const SizedBox.shrink()),
                 DecoratedBox(
                   decoration: BoxDecoration(
                     gradient: LinearGradient(

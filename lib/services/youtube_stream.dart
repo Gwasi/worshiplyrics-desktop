@@ -1,49 +1,69 @@
+import 'dart:async';
+
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 import 'app_log.dart';
 
+/// Every playable URL extracted for one YouTube video, from a single manifest
+/// fetch. Null fields mean YouTube did not offer that kind of stream.
+class YouTubeStreams {
+  const YouTubeStreams({
+    this.muxed,
+    this.videoOnly,
+    this.audioOnly,
+    this.audioAlternatives = const [],
+  });
+
+  /// Audio+video in one MP4: plays in every single-source player, with sound.
+  final Uri? muxed;
+
+  /// Adaptive video only (higher resolution than muxed, no audio) — used for
+  /// muted slideshow backgrounds. H.264/MP4 is preferred so every native
+  /// decoder (AVFoundation, mpv) handles it.
+  final Uri? videoOnly;
+
+  /// Adaptive audio only (muxed MP4 preferred), for lyric/feed audio.
+  final Uri? audioOnly;
+
+  /// All audio-only URLs, best/MP4 first: callers that can try each codec in
+  /// turn (lyric audio) walk this list until one initializes.
+  final List<Uri> audioAlternatives;
+
+  static const empty = YouTubeStreams();
+
+  bool get isEmpty => muxed == null && videoOnly == null && audioOnly == null;
+}
+
 /// Shared YouTube stream extraction for the native (non-webview) players.
 ///
-/// YouTube serves some videos as adaptive streams only (separate video-only
-/// + audio-only): those cannot be played by a single-source player, so
-/// callers fall back to another mechanism. Clients are tried in order
-/// because availability varies per video.
+/// Extraction is slow (watch page + player API + signature deciphering), so:
+///  - one manifest fetch per video yields muxed + video-only, instead of every
+///    caller asking separately (element muxed, then element video, then …);
+///  - one long-lived [YoutubeExplode] shares its player-script / n-sig caches;
+///  - results are memoized for [_ttl] and concurrent callers share one
+///    in-flight future, so two players for the same video (presenter preview
+///    + slide, editor + deck player) do a single extraction;
+///  - a failed extraction is remembered briefly to avoid hammering YouTube.
 class YoutubeStream {
   YoutubeStream._();
 
+  static final YoutubeExplode _yt = YoutubeExplode();
+
+  static final Map<String, YouTubeStreams> _cache = {};
+  static final Map<String, DateTime> _cachedAt = {};
+  static final Map<String, DateTime> _failedAt = {};
+  static final Map<String, Future<YouTubeStreams>> _inflight = {};
+
+  /// googlevideo URLs last ~6 h; stay well under that.
+  static const _ttl = Duration(minutes: 110);
+  static const _failTtl = Duration(seconds: 15);
+
+  static String _firstLine(Object e) => e.toString().split('\n').first;
+
   static String _describe(StreamInfo? s) => s == null
       ? 'none'
-      : 'itag=${s.tag} ${s.container.name} ${s.size} '
-          '${s is VideoStreamInfo ? "${s.videoResolution.height}p" : ""}';
-
-  static Future<StreamManifest?> _manifestWithMuxed(
-      YoutubeExplode yt, String videoId) async {
-    const attempts = <List<YoutubeApiClient>>[
-      [],
-      [YoutubeApiClient.android],
-      [YoutubeApiClient.mweb],
-      [YoutubeApiClient.tv],
-    ];
-    for (final clients in attempts) {
-      final label = clients.isEmpty
-          ? 'default'
-          : clients.first.toString().split('.').last;
-      try {
-        final m = clients.isEmpty
-            ? await yt.videos.streams.getManifest(videoId)
-            : await yt.videos.streams
-                .getManifest(videoId, ytClients: clients);
-        appLog('$videoId $label: muxed=${m.muxed.length} '
-            'video=${m.videoOnly.length} audio=${m.audioOnly.length}');
-        if (m.muxed.isNotEmpty) return m;
-      } catch (e) {
-        appLog('$videoId $label: manifest failed '
-            '${e.runtimeType}: ${e.toString().split("\n").first}');
-        continue;
-      }
-    }
-    return null;
-  }
+      : 'itag=${s.tag} ${s.container.name} '
+          '${s is VideoStreamInfo ? "${s.videoQualityLabel} ${s.videoCodec}" : ""}';
 
   /// Generic over the stream subtype: `manifest.muxed` is a
   /// `List<MuxedStreamInfo>` and `audioOnly` a `List<AudioOnlyStreamInfo>`.
@@ -57,72 +77,99 @@ class YoutubeStream {
         a.bitrate.bitsPerSecond >= b.bitrate.bitsPerSecond ? a : b);
   }
 
-  /// Best video-only stream (no audio) — used for muted slideshow
-  /// backgrounds: higher resolution than the muxed formats and no audio
-  /// device involvement. MP4/H.264 is preferred because every native
-  /// decoder (AVFoundation, mpv) handles it.
-  static Future<Uri?> videoStream(String videoId) async {
-    final yt = YoutubeExplode();
-    try {
-      final manifest = await yt.videos.streams.getManifest(videoId);
-      final video = manifest.videoOnly;
-      if (video.isEmpty) {
-        appLog('$videoId video-only: no adaptive video streams');
-        return null;
-      }
-      final mp4 =
-          video.where((s) => s.container == StreamContainer.mp4).toList();
-      final chosen = _best(mp4.isNotEmpty ? mp4 : video);
-      appLog('$videoId video-only: picked ${_describe(chosen)}');
-      return chosen?.url;
-    } catch (e) {
-      appLog('$videoId video-only: failed '
-          '${e.runtimeType}: ${e.toString().split("\n").first}');
-      return null;
-    } finally {
-      yt.close();
+  /// Resolves all playable streams for [videoId] (cached).
+  static Future<YouTubeStreams> resolve(String videoId) {
+    final now = DateTime.now();
+    final at = _cachedAt[videoId];
+    if (at != null && now.difference(at) < _ttl) {
+      return Future.value(_cache[videoId]);
     }
+    final failed = _failedAt[videoId];
+    if (failed != null && now.difference(failed) < _failTtl) {
+      return Future.value(YouTubeStreams.empty);
+    }
+    final pending = _inflight[videoId];
+    if (pending != null) return pending;
+    final future = _extract(videoId)
+        .whenComplete(() => _inflight.remove(videoId));
+    _inflight[videoId] = future;
+    return future;
+  }
+
+  static Future<YouTubeStreams> _extract(String videoId) async {
+    final sw = Stopwatch()..start();
+    StreamManifest? manifest;
+    // The default manifest call already tries android -> ios and falls back
+    // to tv for restricted videos. One call is enough; mweb is only a second
+    // resort when everything else failed.
+    try {
+      manifest = await _yt.videos.streams.getManifest(videoId);
+    } catch (e) {
+      appLog('$videoId manifest default failed '
+          '${e.runtimeType}: ${_firstLine(e)}');
+    }
+    if (manifest == null || manifest.videoOnly.isEmpty && manifest.muxed.isEmpty) {
+      try {
+        manifest = await _yt.videos.streams
+            .getManifest(videoId, ytClients: [YoutubeApiClient.mweb]);
+      } catch (e) {
+        appLog('$videoId manifest mweb failed '
+            '${e.runtimeType}: ${_firstLine(e)}');
+      }
+    }
+    if (manifest == null ||
+        (manifest.muxed.isEmpty && manifest.videoOnly.isEmpty)) {
+      _failedAt[videoId] = DateTime.now();
+      appLog('$videoId no playable streams (${sw.elapsedMilliseconds} ms)');
+      return YouTubeStreams.empty;
+    }
+
+    final muxed = _best(manifest.muxed);
+    // H.264/MP4 first (decodes everywhere); otherwise any MP4; otherwise
+    // whatever adaptive video exists (webm/VP9/AV1), highest bitrate.
+    final vo = manifest.videoOnly;
+    final mp4 = vo.where((s) => s.container == StreamContainer.mp4).toList();
+    final h264 =
+        mp4.where((s) => s.videoCodec.startsWith('avc1')).toList();
+    final videoOnly = _best(h264.isNotEmpty
+        ? h264
+        : (mp4.isNotEmpty ? mp4 : vo));
+    final audio = manifest.audioOnly;
+    final amp4 =
+        audio.where((s) => s.container == StreamContainer.mp4).toList();
+    final audioOnly = _best(amp4.isNotEmpty ? amp4 : audio);
+    final rankedAudio = [
+      ...amp4.toList()..sort((a, b) => b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond)),
+      ...audio.where((s) => s.container != StreamContainer.mp4).toList()
+        ..sort((a, b) => b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond)),
+    ];
+
+    final out = YouTubeStreams(
+      muxed: muxed?.url,
+      videoOnly: videoOnly?.url,
+      audioOnly: audioOnly?.url,
+      audioAlternatives: rankedAudio.map((s) => s.url).toList(),
+    );
+    _cache[videoId] = out;
+    _cachedAt[videoId] = DateTime.now();
+    _failedAt.remove(videoId);
+    appLog('$videoId streams in ${sw.elapsedMilliseconds} ms: '
+        'muxed=${_describe(muxed)} | video=${_describe(videoOnly)} | '
+        'audio=${_describe(audioOnly)}');
+    return out;
   }
 
   /// Highest-quality muxed (audio+video) stream, or null when YouTube
   /// only offers adaptive streams for this video.
-  static Future<Uri?> muxedStream(String videoId) async {
-    final yt = YoutubeExplode();
-    try {
-      final manifest = await _manifestWithMuxed(yt, videoId);
-      final muxed = manifest?.muxed;
-      if (muxed == null || muxed.isEmpty) return null;
-      final chosen = _best(muxed);
-      appLog('$videoId muxed: picked ${_describe(chosen)}');
-      return chosen?.url;
-    } catch (e) {
-      appLog('$videoId muxed: failed '
-          '${e.runtimeType}: ${e.toString().split("\n").first}');
-      return null;
-    } finally {
-      yt.close();
-    }
-  }
+  static Future<Uri?> muxedStream(String videoId) async =>
+      (await resolve(videoId)).muxed;
+
+  /// Best video-only stream (no audio) — muted slideshow backgrounds.
+  static Future<Uri?> videoStream(String videoId) async =>
+      (await resolve(videoId)).videoOnly;
 
   /// Best audio-only stream (mp4/AAC preferred so native players can
   /// decode it), or null.
-  static Future<Uri?> audioStream(String videoId) async {
-    final yt = YoutubeExplode();
-    try {
-      final manifest = await yt.videos.streams.getManifest(videoId);
-      final audio = manifest.audioOnly;
-      final mp4 = audio
-          .where((s) => s.container == StreamContainer.mp4)
-          .toList();
-      final chosen = _best(mp4.isNotEmpty ? mp4 : audio);
-      appLog('$videoId audio-only: picked ${_describe(chosen)}');
-      return chosen?.url;
-    } catch (e) {
-      appLog('$videoId audio-only: failed '
-          '${e.runtimeType}: ${e.toString().split("\n").first}');
-      return null;
-    } finally {
-      yt.close();
-    }
-  }
+  static Future<Uri?> audioStream(String videoId) async =>
+      (await resolve(videoId)).audioOnly;
 }

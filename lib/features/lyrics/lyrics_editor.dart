@@ -4,6 +4,8 @@ import 'package:uuid/uuid.dart';
 import '../../core/utils.dart';
 import '../../models/content_models.dart';
 import '../../services/content_services.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import '../../services/image_cache.dart';
 
 /// Port of src/components/LyricsEditor.tsx — the shared lyric creation /
 /// editing form, including the ordered first-lyric tutorial (project rule:
@@ -518,11 +520,12 @@ class _BackgroundPreview extends StatelessWidget {
     if (yt != null) {
       return ClipRRect(
         borderRadius: BorderRadius.circular(8),
-        child: Image.network(
-          'https://img.youtube.com/vi/${yt[1]}/hqdefault.jpg',
+        child: CachedNetworkImage(
+          cacheManager: AppImageCache.instance,
+          imageUrl: 'https://img.youtube.com/vi/${yt[1]}/hqdefault.jpg',
           height: 128,
           fit: BoxFit.cover,
-          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+          errorWidget: (_, _, _) => const SizedBox.shrink(),
         ),
       );
     }
@@ -536,11 +539,12 @@ class _BackgroundPreview extends StatelessWidget {
     }
     return ClipRRect(
       borderRadius: BorderRadius.circular(8),
-      child: Image.network(
-        url,
+      child: CachedNetworkImage(
+        cacheManager: AppImageCache.instance,
+        imageUrl: url,
         height: 128,
         fit: BoxFit.cover,
-        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+        errorWidget: (_, _, _) => const SizedBox.shrink(),
       ),
     );
   }

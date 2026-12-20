@@ -11,6 +11,8 @@ import '../../services/auth_service.dart';
 import '../../services/content_services.dart';
 import '../../widgets/lyric_audio_player.dart';
 import '../../widgets/app_page.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import '../../services/image_cache.dart';
 
 /// Port of src/pages/LyricView.tsx — the song detail page: dark header with
 /// YouTube thumbnail, share bar, font-size controls and lyric sections.
@@ -148,11 +150,13 @@ class _LyricViewPageState extends State<LyricViewPage> {
                     Positioned.fill(
                       child: Opacity(
                         opacity: 0.3,
-                        child: Image.network(
-                          thumbnail,
+                        child: CachedNetworkImage(
+                          cacheManager: AppImageCache.instance,
+                          imageUrl: thumbnail,
                           fit: BoxFit.cover,
                           height: 160,
-                          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                          errorWidget: (_, _, _) =>
+                              const SizedBox.shrink(),
                         ),
                       ),
                     ),

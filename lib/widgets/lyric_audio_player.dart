@@ -5,7 +5,6 @@ import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:video_player/video_player.dart';
-import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 import '../services/youtube_stream.dart';
 
@@ -37,7 +36,6 @@ class _LyricAudioPlayerState extends State<LyricAudioPlayer>
   static const Color _side = Color(0xFF2D4260);
 
   VideoPlayerController? _controller;
-  YoutubeExplode? _yt;
   // Windows/Linux: video_player has no implementation there — media_kit
   // (mpv) plays the extracted audio stream instead.
   Player? _mp;
@@ -93,8 +91,6 @@ class _LyricAudioPlayerState extends State<LyricAudioPlayer>
     _controller = null;
     _mp?.dispose();
     _mp = null;
-    _yt?.close();
-    _yt = null;
     _spin.stop();
   }
 
@@ -135,21 +131,13 @@ class _LyricAudioPlayerState extends State<LyricAudioPlayer>
       return;
     }
     try {
-      final yt = YoutubeExplode();
-      _yt = yt;
-      final manifest = await _getManifest(yt, id);
-      // m4a (AAC) first — AVPlayer plays it natively; other containers
-      // (webm/opus) as fallbacks.
-      final candidates = [
-        ...manifest.audioOnly
-            .where((s) => s.container == StreamContainer.mp4),
-        ...manifest.audioOnly
-            .where((s) => s.container != StreamContainer.mp4),
-      ];
+      // Shared cached extraction: m4a (AAC) first — AVPlayer plays it
+      // natively; other containers (webm/opus) as fallbacks.
+      final candidates =
+          (await YoutubeStream.resolve(id)).audioAlternatives;
       if (candidates.isEmpty) throw Exception('no audio stream');
-      for (final stream in candidates) {
-        final controller =
-            VideoPlayerController.networkUrl(stream.url);
+      for (final url in candidates) {
+        final controller = VideoPlayerController.networkUrl(url);
         try {
           await controller.initialize();
           await controller.setVolume(1.0);
@@ -178,18 +166,6 @@ class _LyricAudioPlayerState extends State<LyricAudioPlayer>
           _error = 'Audio unavailable for this video.';
         });
       }
-    }
-  }
-
-  /// Manifest fetch with client fallback: the default (library-managed
-  /// android+ios) client sometimes trips a parse bug on certain videos;
-  /// the explicit android client usually recovers.
-  Future<StreamManifest> _getManifest(YoutubeExplode yt, String id) async {
-    try {
-      return await yt.videos.streams.getManifest(id);
-    } catch (_) {
-      return await yt.videos.streams
-          .getManifest(id, ytClients: [YoutubeApiClient.android]);
     }
   }
 

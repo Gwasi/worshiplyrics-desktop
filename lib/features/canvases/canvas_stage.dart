@@ -14,6 +14,7 @@ import '../../widgets/video_background.dart';
 import '../../widgets/youtube_video_surface.dart';
 import 'canvas_fonts.dart';
 import 'svg_path.dart';
+import '../../services/image_cache.dart';
 
 /// Slide/stage rendering for the canvas system — port of
 /// src/components/SlideRenderer.tsx (+ CanvasImage, ArrowShape, the
@@ -196,7 +197,11 @@ class SlideBackgroundView extends StatelessWidget {
       media = VideoBackground(url: image);
     } else if (image != null && image.isNotEmpty) {
       media = CachedNetworkImage(
+        cacheManager: AppImageCache.instance,
         imageUrl: image,
+        // Full-slide background: decode at display resolution instead of the
+        // original upload's pixel size.
+        memCacheWidth: 2560,
         fit: BoxFit.cover,
         filterQuality: FilterQuality.medium,
         errorWidget: (_, _, _) => const SizedBox.shrink(),
@@ -206,7 +211,8 @@ class SlideBackgroundView extends StatelessWidget {
       media = VideoBackground(
         url: background.youtubeUrl ?? '',
         fallback: CachedNetworkImage(
-          imageUrl: youtubeThumbnailUrl(ytId),
+                    cacheManager: AppImageCache.instance,
+                    imageUrl: youtubeThumbnailUrl(ytId),
           fit: BoxFit.cover,
           filterQuality: FilterQuality.medium,
           errorWidget: (_, _, _) => const SizedBox.shrink(),
@@ -215,7 +221,8 @@ class SlideBackgroundView extends StatelessWidget {
     } else if (ytId != null) {
       // YouTube background: thumbnail fallback (no native webview embed).
       media = CachedNetworkImage(
-        imageUrl: youtubeThumbnailUrl(ytId),
+                cacheManager: AppImageCache.instance,
+                imageUrl: youtubeThumbnailUrl(ytId),
         fit: BoxFit.cover,
         filterQuality: FilterQuality.medium,
         errorWidget: (_, _, _) => const SizedBox.shrink(),
@@ -370,17 +377,29 @@ class _ImageElementView extends StatelessWidget {
               ),
             ),
           )
-        : CachedNetworkImage(
-            imageUrl: el.url,
-            fit: hasCrop ? BoxFit.fill : BoxFit.contain,
-            filterQuality: FilterQuality.medium,
-            errorWidget: (_, _, _) => const ColoredBox(
-              color: Color(0x33FFFFFF),
-              child: Center(
-                child: Icon(Icons.image_outlined, color: Colors.white54),
+        : LayoutBuilder(builder: (context, constraints) {
+            // Decode at ~2x the element's design width (never the original
+            // upload's full size — uploads can be tens of MB), so huge
+            // photos paint fast and don't blow up memory. A cropped image is
+            // laid out larger than its box by 1/crop, so decode for that.
+            final cropW = math.max(0.05, crop?['w'] ?? 1);
+            final boxW =
+                constraints.hasBoundedWidth ? constraints.maxWidth : 960.0;
+            final decodeW = (boxW * 2 / cropW).round().clamp(64, 3840);
+            return CachedNetworkImage(
+              cacheManager: AppImageCache.instance,
+              imageUrl: el.url,
+              memCacheWidth: decodeW,
+              fit: hasCrop ? BoxFit.fill : BoxFit.contain,
+              filterQuality: FilterQuality.medium,
+              errorWidget: (_, _, _) => const ColoredBox(
+                color: Color(0x33FFFFFF),
+                child: Center(
+                  child: Icon(Icons.image_outlined, color: Colors.white54),
+                ),
               ),
-            ),
-          );
+            );
+          });
     image = applyImageFilters(image, el.filters);
 
     if (!hasCrop) return SizedBox.expand(child: image);
@@ -585,7 +604,8 @@ class _YoutubeElementView extends StatelessWidget {
                 alignment: Alignment.center,
                 children: [
                   CachedNetworkImage(
-                    imageUrl: youtubeThumbnailUrl(id),
+                                        cacheManager: AppImageCache.instance,
+                                        imageUrl: youtubeThumbnailUrl(id),
                     fit: BoxFit.cover,
                     filterQuality: FilterQuality.medium,
                     errorWidget: (_, _, _) => const SizedBox.shrink(),

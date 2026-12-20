@@ -11,6 +11,7 @@ import 'package:video_player/video_player.dart' as vp;
 import '../services/app_log.dart';
 import '../services/youtube_stream.dart';
 import 'youtube_embed_player.dart';
+import '../services/image_cache.dart';
 
 /// Snapshot of the active YouTube element, shared with surfaces that drive
 /// it from outside the stage (the presenter view's control panel, keyboard
@@ -218,11 +219,18 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
         _error = false;
       });
     }
-    // Audio matters for an element, so muxed first; silent video-only is the
-    // fallback for videos that only publish adaptive streams.
-    final muxed = await YoutubeStream.muxedStream(widget.videoId);
-    final url = muxed ?? await YoutubeStream.videoStream(widget.videoId);
-    appLog('element ${widget.videoId}: native url ${url == null ? "none" : url.host}');
+    // One extraction yields muxed + adaptive streams. An element needs
+    // sound, so natively only a muxed (audio+video) stream is used: on
+    // macOS anything adaptive-only goes to the YouTube IFrame layer (sound,
+    // YouTube controls); on Windows/Linux mpv silently plays video-only
+    // rather than showing nothing.
+    final streams = await YoutubeStream.resolve(widget.videoId);
+    final url = Platform.isMacOS
+        ? streams.muxed
+        : (streams.muxed ?? streams.videoOnly);
+    appLog('element ${widget.videoId}: native url '
+        '${url == null ? "none" : url.host} '
+        '(muxed=${streams.muxed != null} videoOnly=${streams.videoOnly != null})');
     if (!mounted) return;
     if (url == null) {
       _failNative('no playable stream');
@@ -499,7 +507,8 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
           Opacity(
             opacity: 0.55,
             child: CachedNetworkImage(
-              imageUrl: widget.thumbnailUrl!,
+                            cacheManager: AppImageCache.instance,
+                            imageUrl: widget.thumbnailUrl!,
               fit: BoxFit.cover,
               errorWidget: (_, _, _) => const SizedBox.shrink(),
             ),

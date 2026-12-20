@@ -5,11 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:video_player/video_player.dart';
-import 'package:youtube_explode_dart/youtube_explode_dart.dart'
-    hide Video; // media_kit_video's Video widget owns this name here
-
 import '../services/youtube_stream.dart';
 import 'youtube_embed_player.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import '../services/image_cache.dart';
 
 /// Inline YouTube player for news-feed posts — the native counterpart of
 /// the web PostCard's `<iframe src="youtube.com/embed/...">`.
@@ -30,7 +29,6 @@ class YouTubeInlinePlayer extends StatefulWidget {
 
 class _YouTubeInlinePlayerState extends State<YouTubeInlinePlayer> {
   VideoPlayerController? _vc;
-  YoutubeExplode? _yt;
   bool _loading = false;
   bool _embed = false;
   // Windows/Linux: video_player has no implementation there — media_kit
@@ -50,8 +48,6 @@ class _YouTubeInlinePlayerState extends State<YouTubeInlinePlayer> {
   void _teardown() {
     _vc?.dispose();
     _vc = null;
-    _yt?.close();
-    _yt = null;
     _mp?.dispose();
     _mp = null;
     _mpVideo = null;
@@ -90,10 +86,10 @@ class _YouTubeInlinePlayerState extends State<YouTubeInlinePlayer> {
       return;
     }
     try {
-      final yt = YoutubeExplode();
-      _yt = yt;
-      final manifest = await _manifestWithMuxed(yt);
-      if (manifest == null) {
+      // Shared cached extraction (one manifest fetch per video, reused by
+      // the background layer and slide elements).
+      final chosen = (await YoutubeStream.resolve(widget.videoId)).muxed;
+      if (chosen == null) {
         // YouTube exposes this video as adaptive streams only — no single
         // muxed stream for video_player. Fall back to the dedicated
         // YouTube player layer (sound + controls).
@@ -102,10 +98,7 @@ class _YouTubeInlinePlayerState extends State<YouTubeInlinePlayer> {
         if (mounted) setState(() { _loading = false; _embed = true; });
         return;
       }
-      final muxed = manifest.muxed;
-      final chosen = muxed.reduce((a, b) =>
-          a.bitrate.bitsPerSecond >= b.bitrate.bitsPerSecond ? a : b);
-      final vc = VideoPlayerController.networkUrl(chosen.url);
+      final vc = VideoPlayerController.networkUrl(chosen);
       await vc.initialize();
       await vc.setVolume(1.0);
       // The controller is a ValueNotifier: addListener drives the UI
@@ -186,29 +179,6 @@ class _YouTubeInlinePlayerState extends State<YouTubeInlinePlayer> {
     if (mounted) setState(() {});
   }
 
-  /// Try several YouTube API clients until one reports a muxed
-  /// (audio+video) stream; adaptive-only videos yield null.
-  Future<StreamManifest?> _manifestWithMuxed(YoutubeExplode yt) async {
-    const attempts = <List<YoutubeApiClient>>[
-      [],
-      [YoutubeApiClient.android],
-      [YoutubeApiClient.mweb],
-      [YoutubeApiClient.tv],
-    ];
-    for (final clients in attempts) {
-      try {
-        final m = clients.isEmpty
-            ? await yt.videos.streams.getManifest(widget.videoId)
-            : await yt.videos.streams
-                .getManifest(widget.videoId, ytClients: clients);
-        if (m.muxed.isNotEmpty) return m;
-      } catch (_) {
-        continue;
-      }
-    }
-    return null;
-  }
-
   static String _fmt(Duration d) {
     final m = d.inMinutes;
     final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
@@ -235,10 +205,13 @@ class _YouTubeInlinePlayerState extends State<YouTubeInlinePlayer> {
           children: [
             if (vc == null && _mp == null) ...[
               // Poster / loading / error states.
-              Image.network(
-                'https://img.youtube.com/vi/${widget.videoId}/hqdefault.jpg',
+              CachedNetworkImage(
+                cacheManager: AppImageCache.instance,
+                imageUrl:
+                    'https://img.youtube.com/vi/${widget.videoId}/hqdefault.jpg',
                 fit: BoxFit.cover,
-                errorBuilder: (_, _, _) => const ColoredBox(color: Colors.black),
+                errorWidget: (_, _, _) =>
+                    const ColoredBox(color: Colors.black),
               ),
               if (_loading)
                 const Center(
