@@ -8,7 +8,9 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart' as vp;
 
+import '../services/app_log.dart';
 import '../services/youtube_stream.dart';
+import 'youtube_embed_player.dart';
 
 /// Native YouTube player for a canvas/deck element — the element's own video,
 /// not a slide background.
@@ -47,6 +49,11 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
 
   bool _loading = true;
   bool _error = false;
+  // macOS only: the native extraction/decoder failed, so the video plays in
+  // the app's approved YouTube IFrame layer (same one used for slide
+  // backgrounds) which always works — it just cannot be used on Windows,
+  // where WebView2 is a separate native window.
+  bool _useEmbed = false;
   bool _playing = false;
   bool _muted = false;
   Duration _position = Duration.zero;
@@ -105,12 +112,10 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
     // fallback for videos that only publish adaptive streams.
     final muxed = await YoutubeStream.muxedStream(widget.videoId);
     final url = muxed ?? await YoutubeStream.videoStream(widget.videoId);
+    appLog('element ${widget.videoId}: native url ${url == null ? "none" : url.host}');
     if (!mounted) return;
     if (url == null) {
-      setState(() {
-        _loading = false;
-        _error = true;
-      });
+      _failNative('no playable stream');
       return;
     }
     if (_usesMpv) {
@@ -136,13 +141,12 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
         _loading = false;
       });
       if (widget.autoplay) await controller.play();
-    } catch (_) {
+    } catch (e) {
+      appLog('element ${widget.videoId}: video_player init failed '
+          '${e.runtimeType}: $e');
       await controller.dispose();
       if (!mounted) return;
-      setState(() {
-        _loading = false;
-        _error = true;
-      });
+      _failNative('video_player init failed');
     }
   }
 
@@ -181,20 +185,35 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
     player.stream.duration.listen((duration) {
       if (mounted) setState(() => _duration = duration);
     });
-    player.stream.error.listen((_) {
-      if (mounted) setState(() => _error = true);
+    player.stream.error.listen((e) {
+      appLog('element ${widget.videoId}: mpv error: $e');
+      if (mounted) _failNative('mpv error');
     });
     try {
       await player.open(Media(url.toString()), play: widget.autoplay);
       if (!mounted) return;
       setState(() => _loading = false);
-    } catch (_) {
+    } catch (e) {
+      appLog('element ${widget.videoId}: mpv open failed '
+          '${e.runtimeType}: $e');
       if (!mounted) return;
-      setState(() {
-        _loading = false;
-        _error = true;
-      });
+      _failNative('mpv open failed');
     }
+  }
+
+  /// Native playback is impossible: on macOS hand the video to the approved
+  /// YouTube IFrame layer (reliable, with YouTube's own controls); on
+  /// Windows/Linux show the poster + "Open in YouTube".
+  void _failNative(String reason) {
+    if (_useEmbed || _error) return; // already handled / repeated mpv errors
+    appLog('element ${widget.videoId}: $reason');
+    _teardown();
+    if (!mounted) return;
+    setState(() {
+      _loading = false;
+      _useEmbed = Platform.isMacOS;
+      _error = !_useEmbed;
+    });
   }
 
   // ---------------------------------------------------------------- controls
@@ -271,6 +290,9 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
 
   @override
   Widget build(BuildContext context) {
+    if (_useEmbed) {
+      return YouTubeEmbedPlayer(videoId: widget.videoId, expand: true);
+    }
     return LayoutBuilder(builder: (context, constraints) {
       final compact = constraints.maxWidth < 240;
       final veryCompact = constraints.maxWidth < 150;

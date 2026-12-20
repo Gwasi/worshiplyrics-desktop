@@ -1,13 +1,20 @@
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
+import 'app_log.dart';
+
 /// Shared YouTube stream extraction for the native (non-webview) players.
 ///
 /// YouTube serves some videos as adaptive streams only (separate video-only
 /// + audio-only): those cannot be played by a single-source player, so
 /// callers fall back to another mechanism. Clients are tried in order
-/// because muxed availability varies per client.
+/// because availability varies per video.
 class YoutubeStream {
   YoutubeStream._();
+
+  static String _describe(StreamInfo? s) => s == null
+      ? 'none'
+      : 'itag=${s.tag} ${s.container.name} ${s.size} '
+          '${s is VideoStreamInfo ? "${s.videoResolution.height}p" : ""}';
 
   static Future<StreamManifest?> _manifestWithMuxed(
       YoutubeExplode yt, String videoId) async {
@@ -18,13 +25,20 @@ class YoutubeStream {
       [YoutubeApiClient.tv],
     ];
     for (final clients in attempts) {
+      final label = clients.isEmpty
+          ? 'default'
+          : clients.first.toString().split('.').last;
       try {
         final m = clients.isEmpty
             ? await yt.videos.streams.getManifest(videoId)
             : await yt.videos.streams
                 .getManifest(videoId, ytClients: clients);
+        appLog('$videoId $label: muxed=${m.muxed.length} '
+            'video=${m.videoOnly.length} audio=${m.audioOnly.length}');
         if (m.muxed.isNotEmpty) return m;
-      } catch (_) {
+      } catch (e) {
+        appLog('$videoId $label: manifest failed '
+            '${e.runtimeType}: ${e.toString().split("\n").first}');
         continue;
       }
     }
@@ -45,18 +59,25 @@ class YoutubeStream {
 
   /// Best video-only stream (no audio) — used for muted slideshow
   /// backgrounds: higher resolution than the muxed formats and no audio
-  /// device involvement. MP4/H.264 is preferred because every Windows
-  /// hardware decoder handles it.
+  /// device involvement. MP4/H.264 is preferred because every native
+  /// decoder (AVFoundation, mpv) handles it.
   static Future<Uri?> videoStream(String videoId) async {
     final yt = YoutubeExplode();
     try {
       final manifest = await yt.videos.streams.getManifest(videoId);
       final video = manifest.videoOnly;
-      if (video.isEmpty) return null;
+      if (video.isEmpty) {
+        appLog('$videoId video-only: no adaptive video streams');
+        return null;
+      }
       final mp4 =
           video.where((s) => s.container == StreamContainer.mp4).toList();
-      return _best(mp4.isNotEmpty ? mp4 : video)?.url;
-    } catch (_) {
+      final chosen = _best(mp4.isNotEmpty ? mp4 : video);
+      appLog('$videoId video-only: picked ${_describe(chosen)}');
+      return chosen?.url;
+    } catch (e) {
+      appLog('$videoId video-only: failed '
+          '${e.runtimeType}: ${e.toString().split("\n").first}');
       return null;
     } finally {
       yt.close();
@@ -71,8 +92,12 @@ class YoutubeStream {
       final manifest = await _manifestWithMuxed(yt, videoId);
       final muxed = manifest?.muxed;
       if (muxed == null || muxed.isEmpty) return null;
-      return _best(muxed)?.url;
-    } catch (_) {
+      final chosen = _best(muxed);
+      appLog('$videoId muxed: picked ${_describe(chosen)}');
+      return chosen?.url;
+    } catch (e) {
+      appLog('$videoId muxed: failed '
+          '${e.runtimeType}: ${e.toString().split("\n").first}');
       return null;
     } finally {
       yt.close();
@@ -89,8 +114,12 @@ class YoutubeStream {
       final mp4 = audio
           .where((s) => s.container == StreamContainer.mp4)
           .toList();
-      return _best(mp4.isNotEmpty ? mp4 : audio)?.url;
-    } catch (_) {
+      final chosen = _best(mp4.isNotEmpty ? mp4 : audio);
+      appLog('$videoId audio-only: picked ${_describe(chosen)}');
+      return chosen?.url;
+    } catch (e) {
+      appLog('$videoId audio-only: failed '
+          '${e.runtimeType}: ${e.toString().split("\n").first}');
       return null;
     } finally {
       yt.close();

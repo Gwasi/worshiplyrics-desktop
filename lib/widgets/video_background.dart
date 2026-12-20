@@ -10,6 +10,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 
+import '../services/app_log.dart';
 import '../services/youtube_stream.dart';
 
 /// Native background media for slides:
@@ -431,18 +432,9 @@ class _YoutubeWebviewLayerState extends State<_YoutubeWebviewLayer> {
   }
 }
 
-/// Diagnostics: console + file log so playback failures can be inspected
-/// even when the app was launched via Finder (no attached terminal).
-void debugLog(String message) {
-  debugPrint('[VideoBackground] $message');
-  try {
-    final f = File(
-        '${Directory.systemTemp.path}/worshiplyrics_videobg.log');
-    f.writeAsStringSync(
-        '[${DateTime.now().toIso8601String()}] $message\n',
-        mode: FileMode.append);
-  } catch (_) {}
-}
+/// Diagnostics: console + shared file log so playback failures can be
+/// inspected even when the app was launched via Finder (no terminal).
+void debugLog(String message) => appLog(message);
 
 Future<void> launchExternal(String url) async {
   try {

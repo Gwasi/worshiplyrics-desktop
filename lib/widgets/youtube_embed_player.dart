@@ -19,9 +19,17 @@ import '../services/youtube_stream.dart';
 /// the app's one approved webview mechanism), but the sound ON / controls
 /// ON variant ([youtube_player.html]) so a video can be watched in-feed.
 class YouTubeEmbedPlayer extends StatefulWidget {
-  const YouTubeEmbedPlayer({super.key, required this.videoId});
+  const YouTubeEmbedPlayer({
+    super.key,
+    required this.videoId,
+    this.expand = false,
+  });
 
   final String videoId;
+
+  /// Fill the parent instead of forcing a 16:9 box (used when the player is
+  /// a slide element whose box is already sized).
+  final bool expand;
 
   @override
   State<YouTubeEmbedPlayer> createState() => _YouTubeEmbedPlayerState();
@@ -124,11 +132,7 @@ class _YouTubeEmbedPlayerState extends State<YouTubeEmbedPlayer> {
       return _externalCard();
     }
     final url = _url;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(8),
-      child: AspectRatio(
-        aspectRatio: 16 / 9,
-        child: Stack(
+    final stack = Stack(
           fit: StackFit.expand,
           children: [
             if (url != null)
@@ -166,8 +170,11 @@ class _YouTubeEmbedPlayerState extends State<YouTubeEmbedPlayer> {
               ),
             ),
           ],
-        ),
-      ),
+        );
+    if (widget.expand) return stack;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: AspectRatio(aspectRatio: 16 / 9, child: stack),
     );
   }
 }
