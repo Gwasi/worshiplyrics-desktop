@@ -60,6 +60,11 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          # The Windows Flutter SDK is published x64-only; it runs under x64
+          # emulation on Windows 11 Arm and targets windows-arm64 through
+          # FLUTTER_HOST_ARCH below. (Letting the action auto-pick ARM64 fails:
+          # there is no arm64 Windows SDK archive in the release manifest.)
+          architecture: x64
 
       - run: flutter pub get
 
