@@ -58,7 +58,7 @@ gh run watch -R Gwasi/worshiplyrics-desktop
 gh run download -R Gwasi/worshiplyrics-desktop -n WorshipLyrics-windows-x64-msix -D ./msix-out
 ```
 
-Result: `dist/WorshipLyrics-1.0.1-windows-x64.msix` (x64, unsigned — uploaded
+Result: `dist/WorshipLyrics-1.0.2-windows-x64.msix` (x64, unsigned — uploaded
 as the `WorshipLyrics-windows-x64-msix` artifact).
 
 The config lives in `pubspec.yaml` under `msix_config:`; the workflow
@@ -82,13 +82,13 @@ on other machines. For the Store, always use the CI artifact.
 
 On a clean Windows 11 VM/machine:
 
-1. Install the package: `Add-AppxPackage .\WorshipLyrics-1.0.1-windows-x64.msix`
+1. Install the package: `Add-AppxPackage .\WorshipLyrics-1.0.2-windows-x64.msix`
    (a locally built sideload package also works).
 2. Run the **Windows App Certification Kit** (WACK) — installed with the
    Windows SDK, or via *Windows App Cert Kit* in the Start menu:
    ```powershell
    appcert.exe reset
-   appcert.exe test -appxpackagepath .\WorshipLyrics-1.0.1-windows-x64.msix -reportoutputpath .\wack-report.xml
+   appcert.exe test -appxpackagepath .\WorshipLyrics-1.0.2-windows-x64.msix -reportoutputpath .\wack-report.xml
    ```
 3. Check the things reviewers check: launches, sign-in against the live
    Supabase backend, slideshow + YouTube backgrounds play, lyrics/chords load,
@@ -103,7 +103,7 @@ Partner Center → product → **Start submission**. Complete every section:
 | **Pricing and availability** | Free; markets as desired; public audience |
 | **Properties** | Category: *Music* (secondary: *Personalization* or *Productivity*). **Privacy policy URL — required** for packaged desktop apps (see below). Website: `https://worshiplyrics.me` |
 | **Age ratings** | Complete the questionnaire (faith/lyrics app; no violence, gambling, etc.) |
-| **Packages** | Upload `WorshipLyrics-1.0.1-windows-x64.msix` from step 4. Wait until it shows **Validated** |
+| **Packages** | Upload `WorshipLyrics-1.0.2-windows-x64.msix` from step 4. Wait until it shows **Validated** |
 | **Store listing** | Description + at least 1 screenshot (4 recommended, 1366×768 or larger, 16:9 PNG — capture on Windows: slideshow with video background, deck editor, lyric view, news feed). **Store logo 50×50**: `windows/store/store_logo_50.png`. **Tile 300×300**: `windows/store/tile_300.png`. Feature bullets, keywords optional |
 | **Submission options** | Notes for certification (see below); restricted capabilities: none |
 
@@ -148,7 +148,7 @@ Contact: <you@worshiplyrics.me>
 - On approval, Microsoft signs the MSIX and publishes the listing within
   ~15 minutes.
 - **Updates:** bump `version:` in `pubspec.yaml` and `msix_version:` under
-  `msix_config:` (four parts, e.g. `1.0.1.0`), update the output name in
+  `msix_config:` (four parts, e.g. `1.0.2.0`), update the output name in
   `build-msix.yml`, push, and create a new submission with the new `.msix`.
 
 ## Restricted capability: `runFullTrust` (justification)
