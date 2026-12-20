@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../../core/theme.dart';
 import '../../services/content_services.dart';
 import '../../state/slideshow_controller.dart';
+import '../../widgets/youtube_video_surface.dart';
 import 'presentation_stage.dart';
 
 /// Audience window (external display) — the "real" slideshow in a
@@ -33,6 +34,9 @@ class _AudienceAppState extends State<AudienceApp> {
   @override
   void initState() {
     super.initState();
+    // The presenter preview already produces the sound on this Mac; the
+    // audience copy plays muted to avoid echo/double audio.
+    YouTubeVideoSurface.mutePlayback = true;
     _channel.setMethodCallHandler(_onMessage);
     // Tell the native side we're up; it replays the last state push.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -41,11 +45,18 @@ class _AudienceAppState extends State<AudienceApp> {
   }
 
   Future<void> _onMessage(MethodCall call) async {
+    if (call.method == 'videoControl') {
+      // Transport command mirrored from the presenter preview (play/pause/
+      // seek) — drive this window's player so the external display follows.
+      YouTubeVideoSurface.applyRemoteControl(
+        Map<String, dynamic>.from(call.arguments as Map),
+      );
+      return;
+    }
     if (call.method != 'state') return;
     final args = Map<String, dynamic>.from(call.arguments as Map);
-    final mode = args['themeMode'] == 'light'
-        ? ThemeMode.light
-        : ThemeMode.dark;
+    final mode =
+        args['themeMode'] == 'light' ? ThemeMode.light : ThemeMode.dark;
     final id = args['id'] as String? ?? '';
     final slideIndex = (args['slideIndex'] as num?)?.toInt() ?? 0;
 
@@ -108,28 +119,29 @@ class _AudienceAppState extends State<AudienceApp> {
       themeMode: _themeMode,
       home: Scaffold(
         backgroundColor: Colors.black,
-        body: entry == null
-            ? Center(
-                child: Text(
-                  _message,
-                  style: const TextStyle(color: Colors.white54, fontSize: 22),
-                ),
-              )
-            : Stack(
-                fit: StackFit.expand,
-                children: [
-                  IgnorePointer(
-                    child: PresentationStage(
-                      entry: entry,
-                      slideIndex: _slideIndex,
-                      entryIndex: 0,
-                    ),
+        body:
+            entry == null
+                ? Center(
+                  child: Text(
+                    _message,
+                    style: const TextStyle(color: Colors.white54, fontSize: 22),
                   ),
-                  // Black screen (B key on the presenter) — the audience
-                  // goes fully black, exactly like the in-app overlay.
-                  if (_black) const ColoredBox(color: Colors.black),
-                ],
-              ),
+                )
+                : Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    IgnorePointer(
+                      child: PresentationStage(
+                        entry: entry,
+                        slideIndex: _slideIndex,
+                        entryIndex: 0,
+                      ),
+                    ),
+                    // Black screen (B key on the presenter) — the audience
+                    // goes fully black, exactly like the in-app overlay.
+                    if (_black) const ColoredBox(color: Colors.black),
+                  ],
+                ),
       ),
     );
   }

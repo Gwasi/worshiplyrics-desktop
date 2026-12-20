@@ -1,6 +1,10 @@
 WorshipLyrics — Windows build (installer .exe)
 ==============================================
 
+x64 (Windows 10/11 on Intel/AMD) and ARM64 (Windows 11 on Arm) builds
+are both supported. Flutter builds for whichever architecture you run it
+on: windows-x64 on an x64 PC, windows-arm64 on a Windows on Arm PC.
+
 1. Install the Flutter SDK (stable channel) on this Windows PC:
    https://docs.flutter.dev/get-started/install/windows
 
@@ -13,8 +17,22 @@ WorshipLyrics — Windows build (installer .exe)
    - auto-install Inno Setup via winget if it is missing
    - compile the installer
 
-Result:  dist\WorshipLyrics-1.0.0-windows-x64-setup.exe
+Result:
+  x64:   dist\WorshipLyrics-1.0.0-windows-x64-setup.exe
+  arm64: dist\WorshipLyrics-1.0.0-windows-arm64-setup.exe
 
 If Inno Setup cannot be installed automatically, a ZIP of the release
 folder is produced instead; install Inno Setup from
 https://jrsoftware.org/isdl.php and re-run for the .exe.
+
+CI: .github/workflows/build-windows.yml builds both the x64 installer
+(windows-latest) and the ARM64 installer (windows-11-arm) and uploads
+them as the WorshipLyrics-windows-x64-setup / WorshipLyrics-windows-arm64-setup
+artifacts.
+
+ARM64 notes:
+- `flutter build windows --release` on a Windows on Arm host produces
+  build\windows\arm64\runner\Release and links ARM64 libmpv + ANGLE via the
+  vendored media_kit_libs_windows_video override in third_party/.
+- The ARM64 installer only runs on Windows 11 on Arm (Inno Setup
+  ArchitecturesAllowed=arm64).

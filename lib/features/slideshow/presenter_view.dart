@@ -183,8 +183,7 @@ class _PresenterViewState extends State<PresenterView> {
       slideshow.goNext();
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.keyP ||
-        key == LogicalKeyboardKey.backspace) {
+    if (key == LogicalKeyboardKey.keyP || key == LogicalKeyboardKey.backspace) {
       slideshow.goPrevious();
       return KeyEventResult.handled;
     }
@@ -242,7 +241,8 @@ class _PresenterViewState extends State<PresenterView> {
       body = _Message(
         icon: Icons.hourglass_empty,
         title: 'Waiting for presentation…',
-        detail: 'The audience display is open — start the queue from the '
+        detail:
+            'The audience display is open — start the queue from the '
             'main window.',
         onBack: () => context.go('/'),
       );
@@ -267,8 +267,7 @@ class _PresenterViewState extends State<PresenterView> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Padding(
-                  padding:
-                      const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
                   child: Text(
                     'CURRENT SLIDE',
                     style: theme.textTheme.labelMedium?.copyWith(
@@ -281,7 +280,11 @@ class _PresenterViewState extends State<PresenterView> {
                 Expanded(
                   child: Container(
                     margin: const EdgeInsets.only(
-                        left: 16, right: 8, top: 0, bottom: 16),
+                      left: 16,
+                      right: 8,
+                      top: 0,
+                      bottom: 16,
+                    ),
                     decoration: BoxDecoration(
                       color: Colors.black,
                       borderRadius: BorderRadius.circular(10),
@@ -307,7 +310,9 @@ class _PresenterViewState extends State<PresenterView> {
                           Center(
                             child: Container(
                               padding: const EdgeInsets.symmetric(
-                                  horizontal: 18, vertical: 10),
+                                horizontal: 18,
+                                vertical: 10,
+                              ),
                               decoration: BoxDecoration(
                                 color: Colors.black87,
                                 borderRadius: BorderRadius.circular(10),
@@ -315,7 +320,9 @@ class _PresenterViewState extends State<PresenterView> {
                               child: Text(
                                 'Go to slide: $_digitBuffer',
                                 style: const TextStyle(
-                                    color: Colors.white, fontSize: 20),
+                                  color: Colors.white,
+                                  fontSize: 20,
+                                ),
                               ),
                             ),
                           ),
@@ -344,23 +351,34 @@ class _PresenterViewState extends State<PresenterView> {
                 children: [
                   Row(
                     children: [
-                      Icon(Icons.present_to_all,
-                          size: 20, color: theme.colorScheme.primary),
+                      Icon(
+                        Icons.present_to_all,
+                        size: 20,
+                        color: theme.colorScheme.primary,
+                      ),
                       const SizedBox(width: 8),
-                      Text('Presenter View',
-                          style: theme.textTheme.titleMedium
-                              ?.copyWith(fontWeight: FontWeight.w600)),
+                      Text(
+                        'Presenter View',
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                       const Spacer(),
                       Container(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 4),
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
                         decoration: BoxDecoration(
                           color: theme.colorScheme.surfaceContainerHighest,
                           borderRadius: BorderRadius.circular(999),
                         ),
-                        child: Text(_timerText,
-                            style: theme.textTheme.titleSmall
-                                ?.copyWith(fontFamily: 'monospace')),
+                        child: Text(
+                          _timerText,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontFamily: 'monospace',
+                          ),
+                        ),
                       ),
                       IconButton(
                         icon: const Icon(Icons.close, size: 20),
@@ -374,7 +392,8 @@ class _PresenterViewState extends State<PresenterView> {
                     'Slide ${slideshow.slideIndex + 1} of $count'
                     '  ·  Item ${slideshow.currentIndex + 1} of ${queue.length}',
                     style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant),
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
                   ),
                   const SizedBox(height: 12),
                   const _VideoTransportPanel(),
@@ -395,35 +414,43 @@ class _PresenterViewState extends State<PresenterView> {
                       borderRadius: BorderRadius.circular(10),
                     ),
                     clipBehavior: Clip.antiAlias,
-                    child: next == null
-                        ? Center(
-                            child: Text('End of show',
-                                style: theme.textTheme.bodyMedium
-                                    ?.copyWith(color: Colors.white54)),
-                          )
-                        : IgnorePointer(
-                            child: PresentationStage(
-                              entry: next.$1,
-                              slideIndex: next.$2,
-                              entryIndex:
-                                  next.$1 == entry
-                                      ? slideshow.currentIndex
-                                      : slideshow.currentIndex + 1,
+                    child:
+                        next == null
+                            ? Center(
+                              child: Text(
+                                'End of show',
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  color: Colors.white54,
+                                ),
+                              ),
+                            )
+                            : IgnorePointer(
+                              child: PresentationStage(
+                                entry: next.$1,
+                                slideIndex: next.$2,
+                                entryIndex:
+                                    next.$1 == entry
+                                        ? slideshow.currentIndex
+                                        : slideshow.currentIndex + 1,
+                                // Static preview: never mount a player (or
+                                // steal the active-player handle) for NEXT.
+                                playVideo: false,
+                              ),
                             ),
-                          ),
                   ),
                   const Spacer(),
                   Row(
                     children: [
                       Expanded(
                         child: OutlinedButton.icon(
-                          onPressed: slideshow.currentIndex == 0 &&
-                                  slideshow.slideIndex == 0
-                              ? null
-                              : () {
-                                  slideshow.goPrevious();
-                                  _pageFocus.requestFocus();
-                                },
+                          onPressed:
+                              slideshow.currentIndex == 0 &&
+                                      slideshow.slideIndex == 0
+                                  ? null
+                                  : () {
+                                    slideshow.goPrevious();
+                                    _pageFocus.requestFocus();
+                                  },
                           icon: const Icon(Icons.chevron_left),
                           label: const Text('Previous'),
                         ),
@@ -467,7 +494,10 @@ class _PresenterViewState extends State<PresenterView> {
     return Focus(
       autofocus: true,
       focusNode: _pageFocus,
-      child: Scaffold(backgroundColor: theme.scaffoldBackgroundColor, body: body),
+      child: Scaffold(
+        backgroundColor: theme.scaffoldBackgroundColor,
+        body: body,
+      ),
     );
   }
 }
@@ -501,8 +531,9 @@ class _Message extends StatelessWidget {
             child: Text(
               detail,
               textAlign: TextAlign.center,
-              style: theme.textTheme.bodyMedium
-                  ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
             ),
           ),
           const SizedBox(height: 24),
@@ -512,7 +543,6 @@ class _Message extends StatelessWidget {
     );
   }
 }
-
 
 /// Live transport controls for a YouTube element on the current slide.
 /// The mini preview above is interactive too, but it is scaled down; this
@@ -556,14 +586,18 @@ class _VideoTransportPanelState extends State<_VideoTransportPanel> {
             ),
             child: Row(
               children: [
-                Icon(Icons.smart_display_outlined,
-                    size: 16, color: theme.colorScheme.onSurfaceVariant),
+                Icon(
+                  Icons.smart_display_outlined,
+                  size: 16,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Video controls are on the preview — click the player.',
-                    style: theme.textTheme.bodySmall
-                        ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                    'Video is loading — controls will appear here.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
               ],
@@ -571,9 +605,10 @@ class _VideoTransportPanelState extends State<_VideoTransportPanel> {
           );
         }
         final ms = v.duration.inMilliseconds;
-        final frac = ms <= 0
-            ? 0.0
-            : (_drag ?? v.position.inMilliseconds / ms).clamp(0.0, 1.0);
+        final frac =
+            ms <= 0
+                ? 0.0
+                : (_drag ?? v.position.inMilliseconds / ms).clamp(0.0, 1.0);
         return Container(
           margin: const EdgeInsets.only(bottom: 4),
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
@@ -586,19 +621,27 @@ class _VideoTransportPanelState extends State<_VideoTransportPanel> {
             children: [
               Row(
                 children: [
-                  Icon(Icons.smart_display_outlined,
-                      size: 16, color: theme.colorScheme.primary),
+                  Icon(
+                    Icons.smart_display_outlined,
+                    size: 16,
+                    color: theme.colorScheme.primary,
+                  ),
                   const SizedBox(width: 6),
-                  Text('VIDEO',
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        letterSpacing: 1.1,
-                        fontWeight: FontWeight.w700,
-                        color: theme.colorScheme.primary,
-                      )),
+                  Text(
+                    'VIDEO',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      letterSpacing: 1.1,
+                      fontWeight: FontWeight.w700,
+                      color: theme.colorScheme.primary,
+                    ),
+                  ),
                   const Spacer(),
-                  Text('K play · J/L ±10s · M mute',
-                      style: theme.textTheme.labelSmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant)),
+                  Text(
+                    'K play · J/L ±10s · M mute',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
                 ],
               ),
               const SizedBox(height: 6),
@@ -607,8 +650,10 @@ class _VideoTransportPanelState extends State<_VideoTransportPanel> {
                   IconButton(
                     tooltip: 'Rewind 10 s (J)',
                     icon: const Icon(Icons.replay_10_rounded),
-                    onPressed: () => YouTubeVideoSurface.activeSeekBy(
-                        const Duration(seconds: -10)),
+                    onPressed:
+                        () => YouTubeVideoSurface.activeSeekBy(
+                          const Duration(seconds: -10),
+                        ),
                   ),
                   FilledButton(
                     onPressed: YouTubeVideoSurface.toggleActivePlay,
@@ -626,42 +671,50 @@ class _VideoTransportPanelState extends State<_VideoTransportPanel> {
                   IconButton(
                     tooltip: 'Forward 10 s (L)',
                     icon: const Icon(Icons.forward_10_rounded),
-                    onPressed: () => YouTubeVideoSurface.activeSeekBy(
-                        const Duration(seconds: 10)),
+                    onPressed:
+                        () => YouTubeVideoSurface.activeSeekBy(
+                          const Duration(seconds: 10),
+                        ),
                   ),
                   const Spacer(),
                   IconButton(
                     tooltip: v.muted ? 'Unmute (M)' : 'Mute (M)',
-                    icon: Icon(v.muted
-                        ? Icons.volume_off_rounded
-                        : Icons.volume_up_rounded),
+                    icon: Icon(
+                      v.muted
+                          ? Icons.volume_off_rounded
+                          : Icons.volume_up_rounded,
+                    ),
                     onPressed: YouTubeVideoSurface.toggleActiveMute,
                   ),
                 ],
               ),
               Row(
                 children: [
-                  Text(_fmt(v.position),
-                      style: theme.textTheme.labelSmall?.copyWith(
-                          fontFeatures: const [FontFeature.tabularFigures()])),
+                  Text(
+                    _fmt(v.position),
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
                   Expanded(
                     child: Slider(
                       value: frac,
-                      onChanged: ms <= 0
-                          ? null
-                          : (x) => setState(() => _drag = x),
+                      onChanged:
+                          ms <= 0 ? null : (x) => setState(() => _drag = x),
                       onChangeEnd: (x) {
-                        final target = Duration(
-                            milliseconds: (ms * x).round());
+                        final target = Duration(milliseconds: (ms * x).round());
                         setState(() => _drag = null);
                         YouTubeVideoSurface.activeSeekTo(target);
                       },
                     ),
                   ),
-                  Text(_fmt(v.duration),
-                      style: theme.textTheme.labelSmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                          fontFeatures: const [FontFeature.tabularFigures()])),
+                  Text(
+                    _fmt(v.duration),
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
                 ],
               ),
             ],

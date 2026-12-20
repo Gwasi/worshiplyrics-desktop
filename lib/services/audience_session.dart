@@ -17,8 +17,9 @@ import '../state/slideshow_controller.dart';
 class AudienceSession {
   AudienceSession._();
 
-  static const MethodChannel _channel =
-      MethodChannel('com.worshiplyrics/audience');
+  static const MethodChannel _channel = MethodChannel(
+    'com.worshiplyrics/audience',
+  );
 
   static SlideshowController? _bound;
   static String Function()? _themeModeOf;
@@ -75,6 +76,20 @@ class AudienceSession {
           'slideIndex': controller.slideIndex,
           'themeMode': _themeModeOf?.call() ?? 'dark',
           'blackScreen': controller.blackScreen,
+        })
+        .catchError((_) => false);
+  }
+
+  /// Forward a transport action (`play`, `pause`, `seekTo` with
+  /// [positionMs]) to the audience window's player, so the external display
+  /// mirrors the presenter preview's video. No-op when no audience window is
+  /// open (in-app fullscreen) or on platforms without the channel.
+  static void sendVideoCommand(String action, {int? positionMs}) {
+    if (!_active) return;
+    _channel
+        .invokeMethod<bool>('video', {
+          'action': action,
+          if (positionMs != null) 'positionMs': positionMs,
         })
         .catchError((_) => false);
   }

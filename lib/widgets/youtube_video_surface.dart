@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart' as vp;
 
 import '../services/app_log.dart';
+import '../services/audience_session.dart';
 import '../services/youtube_stream.dart';
 import 'youtube_embed_player.dart';
 import '../services/image_cache.dart';
@@ -66,11 +67,48 @@ class YouTubeVideoSurface extends StatefulWidget {
   final bool autoplay;
 
   /// State of the active player instance (last mounted or last used).
-  static final ValueNotifier<YouTubeVideoStatus> status =
-      ValueNotifier(const YouTubeVideoStatus());
+  static final ValueNotifier<YouTubeVideoStatus> status = ValueNotifier(
+    const YouTubeVideoStatus(),
+  );
 
   static _YouTubeVideoSurfaceState? get _active =>
       _YouTubeVideoSurfaceState._active;
+
+  /// Audience engine only (set by audience_main.dart): players start muted
+  /// because the presenter preview on the same Mac already plays the sound.
+  static bool mutePlayback = false;
+
+  // Pending presenter → audience transport state (audience engine only).
+  static bool _remoteHasPlay = false;
+  static bool _remotePlaying = false;
+  static Duration? _remoteSeek;
+
+  /// Audience engine only: apply a play/pause/seek command mirrored from
+  /// the presenter preview. Buffered until the slide's player is ready.
+  static Future<void> applyRemoteControl(Map<String, dynamic> args) async {
+    final action = args['action'] as String?;
+    appLog(
+      'audience video command: $action'
+      '${args['positionMs'] != null ? " ${args['positionMs']}ms" : ""}',
+    );
+    switch (action) {
+      case 'play':
+        _remotePlaying = true;
+        _remoteHasPlay = true;
+      case 'pause':
+        _remotePlaying = false;
+        _remoteHasPlay = true;
+      case 'seekTo':
+        _remoteSeek = Duration(
+          milliseconds: (args['positionMs'] as num?)?.round() ?? 0,
+        );
+      default:
+        return;
+    }
+    final a = _active;
+    if (a == null || !a._controllable) return;
+    await a._applyRemoteState();
+  }
 
   /// Drive the active element from outside the stage (presenter panel /
   /// keyboard shortcuts). Each returns false when no native engine is
@@ -123,6 +161,8 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
   // backgrounds) which always works — it just cannot be used on Windows,
   // where WebView2 is a separate native window.
   bool _useEmbed = false;
+  YouTubeEmbedController? _embedCtrl;
+  bool _embedReady = false;
   bool _playing = false;
   bool _muted = false;
   Duration _position = Duration.zero;
@@ -135,7 +175,66 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
   bool get _usesMpv => Platform.isWindows || Platform.isLinux;
 
   bool get _controllable =>
-      !_loading && !_error && !_useEmbed && (_vc != null || _mp != null);
+      (_useEmbed && _embedReady) ||
+      (!_loading && !_error && !_useEmbed && (_vc != null || _mp != null));
+
+  /// Presenter → audience mirroring (main engine only): forward transport
+  /// state changes so the external display's player follows this preview.
+  void _forwardVideo(String action, {int? positionMs}) {
+    if (!AudienceSession.isActive) return;
+    appLog(
+      'mirror -> audience: $action'
+      '${positionMs != null ? " ${positionMs}ms" : ""}',
+    );
+    AudienceSession.sendVideoCommand(action, positionMs: positionMs);
+  }
+
+  Future<void> _applyPlayState(bool play) async {
+    if (_useEmbed) {
+      if (play) {
+        await _embedCtrl?.play();
+      } else {
+        await _embedCtrl?.pause();
+      }
+      return;
+    }
+    if (_vc != null) {
+      if (play) {
+        await _vc!.play();
+      } else {
+        await _vc!.pause();
+      }
+      return;
+    }
+    final mp = _mp;
+    if (mp == null) return;
+    if (play) {
+      await mp.play();
+    } else {
+      await mp.pause();
+    }
+  }
+
+  Future<void> _onEmbedReady() async {
+    // Audience copy: picture only, presenter preview carries the audio.
+    if (YouTubeVideoSurface.mutePlayback) {
+      await _embedCtrl?.setMuted(true);
+    }
+    await _applyRemoteState();
+  }
+
+  /// Audience engine only: consume commands buffered by
+  /// [YouTubeVideoSurface.applyRemoteControl] once the player is ready.
+  Future<void> _applyRemoteState() async {
+    if (!_controllable) return;
+    final hasPlay = YouTubeVideoSurface._remoteHasPlay;
+    final playing = YouTubeVideoSurface._remotePlaying;
+    final seek = YouTubeVideoSurface._remoteSeek;
+    YouTubeVideoSurface._remoteHasPlay = false;
+    YouTubeVideoSurface._remoteSeek = null;
+    if (hasPlay) await _applyPlayState(playing);
+    if (seek != null) await _seekTo(seek);
+  }
 
   void _makeActive() {
     if (_active == this) return;
@@ -152,7 +251,9 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
       return;
     }
     YouTubeVideoSurface.status.value = YouTubeVideoStatus(
-      hasVideo: true,
+      // A failed native player (Windows/Linux) has nothing to control —
+      // hide the presenter panel instead of showing a stuck loading hint.
+      hasVideo: !a._error,
       controllable: a._controllable,
       playing: a._playing,
       muted: a._muted,
@@ -181,6 +282,7 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.videoId != widget.videoId) {
       _teardown();
+      _detachEmbed();
       _load();
     }
   }
@@ -189,6 +291,7 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
   void dispose() {
     _hideTimer?.cancel();
     _teardown();
+    _detachEmbed();
     _live.remove(this);
     if (_active == this) {
       _active = _live.isEmpty ? null : _live.last;
@@ -212,6 +315,53 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
     _error = false;
   }
 
+  /// Drop an IFrame-fallback transport (video changed / surface disposed).
+  void _detachEmbed() {
+    _embedCtrl?.status.removeListener(_onEmbedStatus);
+    _embedCtrl = null;
+    _embedReady = false;
+    _useEmbed = false;
+    _playing = false;
+    _muted = false;
+    _position = Duration.zero;
+    _duration = Duration.zero;
+  }
+
+  void _onEmbedStatus() {
+    final ctrl = _embedCtrl;
+    if (ctrl == null || !mounted) return;
+    final s = ctrl.status.value;
+    if (s.ready == _embedReady &&
+        s.playing == _playing &&
+        s.muted == _muted &&
+        s.position == _position &&
+        s.duration == _duration) {
+      return;
+    }
+    final readyChanged = s.ready != _embedReady;
+    final wasPlaying = _playing;
+    _embedReady = s.ready;
+    _playing = s.playing;
+    _muted = s.muted;
+    _position = s.position;
+    _duration = s.duration;
+    // The embed's widget tree does not depend on transport values — only
+    // rebuild when readiness toggles; publishing updates the presenter panel.
+    if (readyChanged) {
+      setState(() {});
+      if (_embedReady) {
+        unawaited(_onEmbedReady());
+      }
+    }
+    // Play/pause changed (transport panel, on-preview button, or YouTube's
+    // own controls inside the IFrame) — mirror it to the external display.
+    if (s.playing != wasPlaying) {
+      _forwardVideo(s.playing ? 'play' : 'pause');
+    }
+    _schedulePublish();
+    if (s.playing) _scheduleHide();
+  }
+
   Future<void> _load() async {
     if (mounted) {
       setState(() {
@@ -225,12 +375,13 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
     // YouTube controls); on Windows/Linux mpv silently plays video-only
     // rather than showing nothing.
     final streams = await YoutubeStream.resolve(widget.videoId);
-    final url = Platform.isMacOS
-        ? streams.muxed
-        : (streams.muxed ?? streams.videoOnly);
-    appLog('element ${widget.videoId}: native url '
-        '${url == null ? "none" : url.host} '
-        '(muxed=${streams.muxed != null} videoOnly=${streams.videoOnly != null})');
+    final url =
+        Platform.isMacOS ? streams.muxed : (streams.muxed ?? streams.videoOnly);
+    appLog(
+      'element ${widget.videoId}: native url '
+      '${url == null ? "none" : url.host} '
+      '(muxed=${streams.muxed != null} videoOnly=${streams.videoOnly != null})',
+    );
     if (!mounted) return;
     if (url == null) {
       _failNative('no playable stream');
@@ -248,6 +399,7 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
     try {
       await controller.initialize();
       await controller.setLooping(false);
+      await controller.setVolume(YouTubeVideoSurface.mutePlayback ? 0 : 1);
       controller.addListener(_onVideoPlayerChanged);
       if (!mounted) {
         await controller.dispose();
@@ -259,10 +411,13 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
         _loading = false;
       });
       _schedulePublish();
+      unawaited(_applyRemoteState());
       if (widget.autoplay) await controller.play();
     } catch (e) {
-      appLog('element ${widget.videoId}: video_player init failed '
-          '${e.runtimeType}: $e');
+      appLog(
+        'element ${widget.videoId}: video_player init failed '
+        '${e.runtimeType}: $e',
+      );
       await controller.dispose();
       if (!mounted) return;
       _failNative('video_player init failed');
@@ -280,11 +435,15 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
         value.duration == _duration) {
       return;
     }
+    final wasPlaying = _playing;
     setState(() {
       _playing = value.isPlaying;
       _position = value.position;
       _duration = value.duration;
     });
+    if (value.isPlaying != wasPlaying) {
+      _forwardVideo(value.isPlaying ? 'play' : 'pause');
+    }
     _schedulePublish();
     if (value.isPlaying) _scheduleHide();
   }
@@ -294,9 +453,16 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
     final video = VideoController(player);
     _mp = player;
     _mpVideo = video;
+    if (YouTubeVideoSurface.mutePlayback) {
+      unawaited(player.setVolume(0));
+    }
     player.stream.playing.listen((playing) {
       if (!mounted) return;
+      final wasPlaying = _playing;
       setState(() => _playing = playing);
+      if (playing != wasPlaying) {
+        _forwardVideo(playing ? 'play' : 'pause');
+      }
       _schedulePublish();
       if (playing) _scheduleHide();
     });
@@ -317,9 +483,12 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
       if (!mounted) return;
       setState(() => _loading = false);
       _schedulePublish();
+      unawaited(_applyRemoteState());
     } catch (e) {
-      appLog('element ${widget.videoId}: mpv open failed '
-          '${e.runtimeType}: $e');
+      appLog(
+        'element ${widget.videoId}: mpv open failed '
+        '${e.runtimeType}: $e',
+      );
       if (!mounted) return;
       _failNative('mpv open failed');
     }
@@ -333,10 +502,17 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
     appLog('element ${widget.videoId}: $reason');
     _teardown();
     if (!mounted) return;
+    final embed = Platform.isMacOS;
+    if (embed) {
+      _embedReady = false;
+      final ctrl = _embedCtrl ??= YouTubeEmbedController();
+      ctrl.status.removeListener(_onEmbedStatus);
+      ctrl.status.addListener(_onEmbedStatus);
+    }
     setState(() {
       _loading = false;
-      _useEmbed = Platform.isMacOS;
-      _error = !_useEmbed;
+      _useEmbed = embed;
+      _error = !embed;
     });
     _schedulePublish();
   }
@@ -345,6 +521,10 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
 
   Future<void> _togglePlay() async {
     _bumpControls();
+    if (_useEmbed) {
+      await _embedCtrl?.togglePlay();
+      return;
+    }
     if (_vc != null) {
       final controller = _vc!;
       if (controller.value.isPlaying) {
@@ -365,18 +545,35 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
 
   Future<void> _seekTo(Duration target) async {
     final max = _duration;
-    final clamped = target > max ? max : target;
+    final clamped =
+        target < Duration.zero
+            ? Duration.zero
+            : (max > Duration.zero && target > max ? max : target);
+    if (_useEmbed) {
+      await _embedCtrl?.seekTo(clamped);
+      _forwardVideo('seekTo', positionMs: clamped.inMilliseconds);
+      if (mounted) setState(() => _position = clamped);
+      _schedulePublish();
+      return;
+    }
     if (_vc != null) {
       await _vc!.seekTo(clamped);
     } else {
       await _mp?.seek(clamped);
     }
+    _forwardVideo('seekTo', positionMs: clamped.inMilliseconds);
     if (mounted) setState(() => _position = clamped);
   }
 
   Future<void> _toggleMute() async {
     _bumpControls();
     final mute = !_muted;
+    if (_useEmbed) {
+      await _embedCtrl?.setMuted(mute);
+      if (mounted) setState(() => _muted = mute);
+      _schedulePublish();
+      return;
+    }
     if (_vc != null) {
       await _vc!.setVolume(mute ? 0 : 1);
     } else {
@@ -418,61 +615,67 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
   Widget build(BuildContext context) {
     if (_active == this) _schedulePublish();
     if (_useEmbed) {
-      return YouTubeEmbedPlayer(videoId: widget.videoId, expand: true);
-    }
-    return LayoutBuilder(builder: (context, constraints) {
-      final compact = constraints.maxWidth < 240;
-      final veryCompact = constraints.maxWidth < 150;
-      return MouseRegion(
-        onHover: (_) {
-          _makeActive();
-          _bumpControls();
-        },
-        child: GestureDetector(
-          onTapDown: (_) => _makeActive(),
-          onTap: widget.tapToToggle ? _togglePlay : _bumpControls,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              ColoredBox(color: Colors.black, child: _surface()),
-              if (_loading)
-                const Center(
-                  child: SizedBox(
-                    width: 28,
-                    height: 28,
-                    child: CircularProgressIndicator(strokeWidth: 2.5),
-                  ),
-                ),
-              if (_error) _errorLayer(compact),
-              if (!_loading && !_error) ...[
-                if (!_playing)
-                  Center(
-                    child: _RoundButton(
-                      icon: Icons.play_arrow_rounded,
-                      size: veryCompact ? 34 : 54,
-                      iconSize: veryCompact ? 22 : 34,
-                      onPressed: _togglePlay,
-                    ),
-                  ),
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  child: IgnorePointer(
-                    ignoring: !_controlsVisible && _playing,
-                    child: AnimatedOpacity(
-                      opacity: _controlsVisible || !_playing ? 1 : 0,
-                      duration: const Duration(milliseconds: 180),
-                      child: _controlBar(compact, veryCompact),
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
+      return YouTubeEmbedPlayer(
+        videoId: widget.videoId,
+        expand: true,
+        controller: _embedCtrl,
       );
-    });
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 240;
+        final veryCompact = constraints.maxWidth < 150;
+        return MouseRegion(
+          onHover: (_) {
+            _makeActive();
+            _bumpControls();
+          },
+          child: GestureDetector(
+            onTapDown: (_) => _makeActive(),
+            onTap: widget.tapToToggle ? _togglePlay : _bumpControls,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                ColoredBox(color: Colors.black, child: _surface()),
+                if (_loading)
+                  const Center(
+                    child: SizedBox(
+                      width: 28,
+                      height: 28,
+                      child: CircularProgressIndicator(strokeWidth: 2.5),
+                    ),
+                  ),
+                if (_error) _errorLayer(compact),
+                if (!_loading && !_error) ...[
+                  if (!_playing)
+                    Center(
+                      child: _RoundButton(
+                        icon: Icons.play_arrow_rounded,
+                        size: veryCompact ? 34 : 54,
+                        iconSize: veryCompact ? 22 : 34,
+                        onPressed: _togglePlay,
+                      ),
+                    ),
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: IgnorePointer(
+                      ignoring: !_controlsVisible && _playing,
+                      child: AnimatedOpacity(
+                        opacity: _controlsVisible || !_playing ? 1 : 0,
+                        duration: const Duration(milliseconds: 180),
+                        child: _controlBar(compact, veryCompact),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   Widget _surface() {
@@ -507,8 +710,8 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
           Opacity(
             opacity: 0.55,
             child: CachedNetworkImage(
-                            cacheManager: AppImageCache.instance,
-                            imageUrl: widget.thumbnailUrl!,
+              cacheManager: AppImageCache.instance,
+              imageUrl: widget.thumbnailUrl!,
               fit: BoxFit.cover,
               errorWidget: (_, _, _) => const SizedBox.shrink(),
             ),
@@ -526,11 +729,18 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
                   ),
                 ),
               TextButton.icon(
-                onPressed: () => launchUrl(
-                  Uri.parse('https://www.youtube.com/watch?v=${widget.videoId}'),
-                  mode: LaunchMode.externalApplication,
+                onPressed:
+                    () => launchUrl(
+                      Uri.parse(
+                        'https://www.youtube.com/watch?v=${widget.videoId}',
+                      ),
+                      mode: LaunchMode.externalApplication,
+                    ),
+                icon: const Icon(
+                  Icons.open_in_new,
+                  size: 14,
+                  color: Colors.white,
                 ),
-                icon: const Icon(Icons.open_in_new, size: 14, color: Colors.white),
                 label: const Text(
                   'Open in YouTube',
                   style: TextStyle(color: Colors.white, fontSize: 12),
@@ -545,9 +755,13 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
 
   Widget _controlBar(bool compact, bool veryCompact) {
     final durationMs = _duration.inMilliseconds;
-    final fraction = durationMs <= 0
-        ? 0.0
-        : (_dragFraction ?? _position.inMilliseconds / durationMs).clamp(0.0, 1.0);
+    final fraction =
+        durationMs <= 0
+            ? 0.0
+            : (_dragFraction ?? _position.inMilliseconds / durationMs).clamp(
+              0.0,
+              1.0,
+            );
 
     return DecoratedBox(
       decoration: const BoxDecoration(
@@ -558,7 +772,12 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
         ),
       ),
       child: Padding(
-        padding: EdgeInsets.fromLTRB(veryCompact ? 2 : 6, 10, veryCompact ? 2 : 6, 2),
+        padding: EdgeInsets.fromLTRB(
+          veryCompact ? 2 : 6,
+          10,
+          veryCompact ? 2 : 6,
+          2,
+        ),
         child: Row(
           children: [
             _barButton(
@@ -567,8 +786,16 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
               veryCompact,
             ),
             if (!veryCompact) ...[
-              _barButton(Icons.replay_10_rounded, () => _seekBy(const Duration(seconds: -10)), compact),
-              _barButton(Icons.forward_10_rounded, () => _seekBy(const Duration(seconds: 10)), compact),
+              _barButton(
+                Icons.replay_10_rounded,
+                () => _seekBy(const Duration(seconds: -10)),
+                compact,
+              ),
+              _barButton(
+                Icons.forward_10_rounded,
+                () => _seekBy(const Duration(seconds: 10)),
+                compact,
+              ),
             ],
             if (!compact)
               Padding(
@@ -586,8 +813,12 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
               child: SliderTheme(
                 data: SliderThemeData(
                   trackHeight: 2,
-                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
-                  overlayShape: const RoundSliderOverlayShape(overlayRadius: 10),
+                  thumbShape: const RoundSliderThumbShape(
+                    enabledThumbRadius: 5,
+                  ),
+                  overlayShape: const RoundSliderOverlayShape(
+                    overlayRadius: 10,
+                  ),
                   activeTrackColor: Colors.white,
                   inactiveTrackColor: Colors.white24,
                   thumbColor: Colors.white,
@@ -597,7 +828,8 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
                   onChanged: (v) => setState(() => _dragFraction = v),
                   onChangeEnd: (v) {
                     final target = Duration(
-                        milliseconds: (durationMs * v).round());
+                      milliseconds: (durationMs * v).round(),
+                    );
                     setState(() => _dragFraction = null);
                     _seekTo(target);
                   },

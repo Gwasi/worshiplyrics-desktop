@@ -1,8 +1,20 @@
 import 'dart:async';
 
+import 'package:http/http.dart' as http;
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 import 'app_log.dart';
+
+/// youtube_explode checks a fresh manifest by sending `HEAD` to the first
+/// googlevideo URL. googlevideo answers `HEAD` with 403 even for a perfectly
+/// playable stream, so the stock check rejects a good manifest and the
+/// library retries for 10+ seconds before giving up. A 1-byte ranged GET
+/// proves the same thing in one request (googlevideo answers it with 206).
+class _RangeHeadHttpClient extends YoutubeHttpClient {
+  @override
+  Future<http.Response> head(Uri url, {Map<String, String>? headers}) =>
+      get(url, headers: {...?headers, 'Range': 'bytes=0-0'});
+}
 
 /// Every playable URL extracted for one YouTube video, from a single manifest
 /// fetch. Null fields mean YouTube did not offer that kind of stream.
@@ -47,7 +59,9 @@ class YouTubeStreams {
 class YoutubeStream {
   YoutubeStream._();
 
-  static final YoutubeExplode _yt = YoutubeExplode();
+  static final YoutubeExplode _yt = YoutubeExplode(
+    httpClient: _RangeHeadHttpClient(),
+  );
 
   static final Map<String, YouTubeStreams> _cache = {};
   static final Map<String, DateTime> _cachedAt = {};
@@ -60,10 +74,11 @@ class YoutubeStream {
 
   static String _firstLine(Object e) => e.toString().split('\n').first;
 
-  static String _describe(StreamInfo? s) => s == null
-      ? 'none'
-      : 'itag=${s.tag} ${s.container.name} '
-          '${s is VideoStreamInfo ? "${s.videoQualityLabel} ${s.videoCodec}" : ""}';
+  static String _describe(StreamInfo? s) =>
+      s == null
+          ? 'none'
+          : 'itag=${s.tag} ${s.container.name} '
+              '${s is VideoStreamInfo ? "${s.videoQualityLabel} ${s.videoCodec}" : ""}';
 
   /// Generic over the stream subtype: `manifest.muxed` is a
   /// `List<MuxedStreamInfo>` and `audioOnly` a `List<AudioOnlyStreamInfo>`.
@@ -73,8 +88,9 @@ class YoutubeStream {
   /// through to `reduce`.
   static T? _best<T extends StreamInfo>(List<T> streams) {
     if (streams.isEmpty) return null;
-    return streams.reduce((a, b) =>
-        a.bitrate.bitsPerSecond >= b.bitrate.bitsPerSecond ? a : b);
+    return streams.reduce(
+      (a, b) => a.bitrate.bitsPerSecond >= b.bitrate.bitsPerSecond ? a : b,
+    );
   }
 
   /// Resolves all playable streams for [videoId] (cached).
@@ -90,8 +106,11 @@ class YoutubeStream {
     }
     final pending = _inflight[videoId];
     if (pending != null) return pending;
-    final future = _extract(videoId)
-        .whenComplete(() => _inflight.remove(videoId));
+    // Block body: `Map.remove` returns the removed future, and `whenComplete`
+    // would wait on it — a self-deadlock that never resolved.
+    final future = _extract(videoId).whenComplete(() {
+      _inflight.remove(videoId);
+    });
     _inflight[videoId] = future;
     return future;
   }
@@ -99,22 +118,33 @@ class YoutubeStream {
   static Future<YouTubeStreams> _extract(String videoId) async {
     final sw = Stopwatch()..start();
     StreamManifest? manifest;
-    // The default manifest call already tries android -> ios and falls back
-    // to tv for restricted videos. One call is enough; mweb is only a second
-    // resort when everything else failed.
+    // youtube_explode 3.x defaults to the androidSdkless client (one player
+    // API POST, no player-script deciphering; falls back to tv itself).
+    // Skipping the watch-page prefetch halves the time (~0.5 s vs ~1 s) —
+    // the client still fetches it itself if a stream needs deciphering.
+    // If that ever fails, retry once with the watch page.
     try {
-      manifest = await _yt.videos.streams.getManifest(videoId);
+      manifest = await _yt.videos.streams.getManifest(
+        videoId,
+        requireWatchPage: false,
+      );
     } catch (e) {
-      appLog('$videoId manifest default failed '
-          '${e.runtimeType}: ${_firstLine(e)}');
+      appLog(
+        '$videoId manifest fast failed (${sw.elapsedMilliseconds} ms) '
+        '${e.runtimeType}: ${_firstLine(e)}',
+      );
     }
-    if (manifest == null || manifest.videoOnly.isEmpty && manifest.muxed.isEmpty) {
+    if (manifest == null ||
+        (manifest.muxed.isEmpty && manifest.videoOnly.isEmpty)) {
       try {
-        manifest = await _yt.videos.streams
-            .getManifest(videoId, ytClients: [YoutubeApiClient.mweb]);
+        manifest = await _yt.videos.streams.getManifest(videoId);
+        appLog('$videoId manifest retry ok (${sw.elapsedMilliseconds} ms)');
       } catch (e) {
-        appLog('$videoId manifest mweb failed '
-            '${e.runtimeType}: ${_firstLine(e)}');
+        appLog(
+          '$videoId manifest retry failed '
+          '(${sw.elapsedMilliseconds} ms) '
+          '${e.runtimeType}: ${_firstLine(e)}',
+        );
       }
     }
     if (manifest == null ||
@@ -129,19 +159,21 @@ class YoutubeStream {
     // whatever adaptive video exists (webm/VP9/AV1), highest bitrate.
     final vo = manifest.videoOnly;
     final mp4 = vo.where((s) => s.container == StreamContainer.mp4).toList();
-    final h264 =
-        mp4.where((s) => s.videoCodec.startsWith('avc1')).toList();
-    final videoOnly = _best(h264.isNotEmpty
-        ? h264
-        : (mp4.isNotEmpty ? mp4 : vo));
+    final h264 = mp4.where((s) => s.videoCodec.startsWith('avc1')).toList();
+    final videoOnly = _best(
+      h264.isNotEmpty ? h264 : (mp4.isNotEmpty ? mp4 : vo),
+    );
     final audio = manifest.audioOnly;
     final amp4 =
         audio.where((s) => s.container == StreamContainer.mp4).toList();
     final audioOnly = _best(amp4.isNotEmpty ? amp4 : audio);
     final rankedAudio = [
-      ...amp4.toList()..sort((a, b) => b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond)),
-      ...audio.where((s) => s.container != StreamContainer.mp4).toList()
-        ..sort((a, b) => b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond)),
+      ...amp4.toList()..sort(
+        (a, b) => b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond),
+      ),
+      ...audio.where((s) => s.container != StreamContainer.mp4).toList()..sort(
+        (a, b) => b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond),
+      ),
     ];
 
     final out = YouTubeStreams(
@@ -153,9 +185,11 @@ class YoutubeStream {
     _cache[videoId] = out;
     _cachedAt[videoId] = DateTime.now();
     _failedAt.remove(videoId);
-    appLog('$videoId streams in ${sw.elapsedMilliseconds} ms: '
-        'muxed=${_describe(muxed)} | video=${_describe(videoOnly)} | '
-        'audio=${_describe(audioOnly)}');
+    appLog(
+      '$videoId streams in ${sw.elapsedMilliseconds} ms: '
+      'muxed=${_describe(muxed)} | video=${_describe(videoOnly)} | '
+      'audio=${_describe(audioOnly)}',
+    );
     return out;
   }
 

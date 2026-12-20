@@ -35,9 +35,15 @@ class PresentationStage extends StatefulWidget {
     required this.entry,
     this.slideIndex = 0,
     this.entryIndex = 0,
+    this.playVideo = true,
   });
 
   final PresentationEntry entry;
+
+  /// Live media playback (false for static previews such as the presenter
+  /// view's NEXT thumbnail: video elements show their poster and no player
+  /// is mounted).
+  final bool playVideo;
 
   /// Slide position inside [entry] (controller.slideIndex).
   final int slideIndex;
@@ -91,7 +97,8 @@ class _PresentationStageState extends State<PresentationStage> {
     return Stack(
       fit: StackFit.expand,
       children: [
-        if (bgUrl != null) ..._backgroundLayers(bgUrl)
+        if (bgUrl != null)
+          ..._backgroundLayers(bgUrl)
         // No-media slides get a dedicated dark stage so the pure-white
         // lyric text reads identically in light and dark app themes
         // (and matches the audience window's black backdrop).
@@ -123,6 +130,7 @@ class _PresentationStageState extends State<PresentationStage> {
                 entry: entry,
                 slide: slide,
                 hasMedia: hasMedia,
+                playVideo: widget.playVideo,
               ),
             ),
           ),
@@ -141,7 +149,8 @@ class _PresentationStageState extends State<PresentationStage> {
           child: VideoBackground(
             url: url,
             fallback: _DimmedThumbnail(
-                imageUrl: youtubeThumbnailUrl(youtubeId)),
+              imageUrl: youtubeThumbnailUrl(youtubeId),
+            ),
           ),
         ),
       ];
@@ -149,9 +158,7 @@ class _PresentationStageState extends State<PresentationStage> {
     if (_isVideoFileUrl(url)) {
       // The web plays mp4/webm/ogg/mov backgrounds through a muted <video>;
       // native equivalent: video_player, muted + looping.
-      return [
-        Positioned.fill(child: VideoBackground(url: url)),
-      ];
+      return [Positioned.fill(child: VideoBackground(url: url))];
     }
     return [Positioned.fill(child: ClipRect(child: _KenBurnsImage(url: url)))];
   }
@@ -166,11 +173,13 @@ class _StageContent extends StatelessWidget {
     required this.entry,
     required this.slide,
     required this.hasMedia,
+    required this.playVideo,
   });
 
   final PresentationEntry entry;
   final int slide;
   final bool hasMedia;
+  final bool playVideo;
 
   @override
   Widget build(BuildContext context) {
@@ -182,6 +191,7 @@ class _StageContent extends StatelessWidget {
       return _DeckSlide(
         key: ValueKey<String>('${deckSlide.id}-$idx'),
         slide: deckSlide,
+        playVideo: playVideo,
       );
     }
 
@@ -207,9 +217,10 @@ class _StageContent extends StatelessWidget {
 /// [SlideTransitionView] — the same widget the deck editors use, so the
 /// presentation matches them exactly.
 class _DeckSlide extends StatelessWidget {
-  const _DeckSlide({super.key, required this.slide});
+  const _DeckSlide({super.key, required this.slide, this.playVideo = true});
 
   final deck.Slide slide;
+  final bool playVideo;
 
   @override
   Widget build(BuildContext context) {
@@ -222,7 +233,7 @@ class _DeckSlide extends StatelessWidget {
     return SlideTransitionView(
       transition: slide.transition,
       playToken: slide.id,
-      child: Center(child: CanvasSlideView(slide: slide, playVideo: true)),
+      child: Center(child: CanvasSlideView(slide: slide, playVideo: playVideo)),
     );
   }
 }
@@ -345,9 +356,11 @@ class _SectionSlide extends StatelessWidget {
         if (section.name.trim().isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(bottom: 12),
-            child: Text(section.name.trim(),
-                  textScaler: TextScaler.noScaling,
-                  style: headingStyle),
+            child: Text(
+              section.name.trim(),
+              textScaler: TextScaler.noScaling,
+              style: headingStyle,
+            ),
           ),
         Expanded(
           child: LayoutBuilder(
@@ -462,9 +475,9 @@ class _DimmedThumbnail extends StatelessWidget {
 Widget _networkOrFileImage(String url) {
   if (url.startsWith('http://') || url.startsWith('https://')) {
     return CachedNetworkImage(
-            cacheManager: AppImageCache.instance,
-            imageUrl: url,
-            memCacheWidth: 2560,
+      cacheManager: AppImageCache.instance,
+      imageUrl: url,
+      memCacheWidth: 2560,
       fit: BoxFit.cover,
       width: double.infinity,
       height: double.infinity,
@@ -575,7 +588,9 @@ double _fitFontSize({
 
   final sourceLines = text.split('\n').length;
   final painter = TextPainter(
-      textDirection: TextDirection.ltr, textScaler: TextScaler.noScaling);
+    textDirection: TextDirection.ltr,
+    textScaler: TextScaler.noScaling,
+  );
   bool fits(double font) {
     painter
       ..text = TextSpan(text: text, style: style.copyWith(fontSize: font))

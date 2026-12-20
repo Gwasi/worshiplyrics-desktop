@@ -17,6 +17,7 @@ dependencies:
   url_launcher: ^6.3.0
   file_picker: ^8.1.0
   cached_network_image: ^3.4.0
+  http: ^1.7.0
   flutter_cache_manager: ^3.6.0
   google_fonts: ^6.2.1
   collection: ^1.18.0
@@ -29,12 +30,18 @@ dependencies:
   media_kit_video: ^2.0.1
   media_kit_libs_windows_video: ^1.0.11
   sqflite_common_ffi: ^2.4.8
+  youtube_explode_dart: ^3.1.0
 dev_dependencies:
-  youtube_explode_dart: ^2.4.0
   flutter_test:
     sdk: flutter
   flutter_lints: ^5.0.0
   msix: ^3.18.0
+
+dependency_overrides:
+  # Local copy of media_kit_libs_windows_video 1.0.11 that selects ARM64
+  # libmpv + ANGLE binaries for windows-arm64 (upstream pub release is x64-only).
+  media_kit_libs_windows_video:
+    path: third_party/media_kit_libs_windows_video
 
 flutter:
   uses-material-design: true

@@ -20,16 +20,16 @@ class AppImageCache {
   static final CacheManager instance = CacheManager(
     Platform.isWindows || Platform.isLinux
         ? Config(
-            _key,
-            stalePeriod: const Duration(days: 90),
-            maxNrOfCacheObjects: 1000,
-            repo: JsonCacheInfoRepository(databaseName: _key),
-          )
+          _key,
+          stalePeriod: const Duration(days: 90),
+          maxNrOfCacheObjects: 1000,
+          repo: JsonCacheInfoRepository(databaseName: _key),
+        )
         : Config(
-            _key,
-            stalePeriod: const Duration(days: 90),
-            maxNrOfCacheObjects: 1000,
-          ),
+          _key,
+          stalePeriod: const Duration(days: 90),
+          maxNrOfCacheObjects: 1000,
+        ),
   );
 
   /// Fire-and-forget warm-up of the disk cache for images that are about to

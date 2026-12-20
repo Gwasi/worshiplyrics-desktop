@@ -16,6 +16,48 @@
   var vid = params.get('v') || '';
   if (!vid) return;
 
+  var player = null;
+
+  // Transport bridge for the native shell (presenter view / element
+  // controls): Dart evaluates `wlYt.*` and polls `status()`. Every call is
+  // guarded so it is harmless before the IFrame API has created the player.
+  window.wlYt = {
+    play: function () { if (player) player.playVideo(); },
+    pause: function () { if (player) player.pauseVideo(); },
+    toggle: function () {
+      if (!player) return;
+      var st = player.getPlayerState();
+      if (st === 1 || st === 3) player.pauseVideo(); else player.playVideo();
+    },
+    seekTo: function (seconds) { if (player) player.seekTo(seconds, true); },
+    seekBy: function (delta) {
+      if (player) player.seekTo(player.getCurrentTime() + delta, true);
+    },
+    setMuted: function (muted) {
+      if (!player) return;
+      if (muted) player.mute(); else player.unMute();
+    },
+    status: function () {
+      if (!player || typeof player.getPlayerState !== 'function') {
+        return { ok: false };
+      }
+      try {
+        var state = player.getPlayerState();
+        var duration = player.getDuration() || 0;
+        var position = player.getCurrentTime() || 0;
+        return {
+          ok: state >= 0 || duration > 0,
+          playing: state === 1 || state === 3,
+          position: Math.round(position * 1000),
+          duration: Math.round(duration * 1000),
+          muted: !!player.isMuted()
+        };
+      } catch (e) {
+        return { ok: false };
+      }
+    }
+  };
+
   // Watchable player variant: sound ON, YouTube controls ON, no autoplay.
   // Same IFrame API as the web app's embed; served from loopback so the
   // API gets a real origin (file:// origins are refused by YouTube).
@@ -24,7 +66,7 @@
   document.head.appendChild(tag);
 
   window.onYouTubeIframeAPIReady = function () {
-    new YT.Player('player', {
+    player = new YT.Player('player', {
       videoId: vid,
       playerVars: {
         autoplay: 0, mute: 0, controls: 1, loop: 0,
