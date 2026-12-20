@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import '../features/slideshow/presentation_stage.dart';
 import '../services/audience_session.dart';
 import '../state/slideshow_controller.dart';
+import 'youtube_video_surface.dart';
 
 /// Fullscreen in-app presentation overlay — native port of
 /// src/components/SlideshowPresentation.tsx.
@@ -59,6 +60,31 @@ class _SlideshowPresentationViewState
   bool _handleHardwareKey(KeyEvent event) {
     final slideshow = _slideshow;
     if (slideshow == null) return false;
+    // Video transport for a YouTube element on the current slide:
+    // K play/pause · J/L ±10 s · M mute (only when a native player is up,
+    // otherwise the keys keep their navigation meaning).
+    if (event is KeyDownEvent || event is KeyRepeatEvent) {
+      final key = event.logicalKey;
+      final video = YouTubeVideoSurface.status.value;
+      if (video.hasVideo && video.controllable) {
+        if (key == LogicalKeyboardKey.keyK) {
+          YouTubeVideoSurface.toggleActivePlay();
+          return true;
+        }
+        if (key == LogicalKeyboardKey.keyJ) {
+          YouTubeVideoSurface.activeSeekBy(const Duration(seconds: -10));
+          return true;
+        }
+        if (key == LogicalKeyboardKey.keyL) {
+          YouTubeVideoSurface.activeSeekBy(const Duration(seconds: 10));
+          return true;
+        }
+        if (key == LogicalKeyboardKey.keyM) {
+          YouTubeVideoSurface.toggleActiveMute();
+          return true;
+        }
+      }
+    }
     return presentationKeyEvent(
       event,
       onPrevious: slideshow.goPrevious,

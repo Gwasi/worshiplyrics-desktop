@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 
 import '../../services/audience_session.dart';
 import '../../state/slideshow_controller.dart';
+import '../../widgets/youtube_video_surface.dart';
 import 'presentation_stage.dart';
 
 /// PowerPoint-style presenter view, shown in the main window on the primary
@@ -155,6 +156,29 @@ class _PresenterViewState extends State<PresenterView> {
       return KeyEventResult.handled;
     }
 
+    // Video transport for a YouTube element on the current slide:
+    // K play/pause · J/L ±10 s · M mute. Ignored when there is no native
+    // player attached (the keys then fall through to navigation).
+    final video = YouTubeVideoSurface.status.value;
+    if (video.hasVideo && video.controllable) {
+      if (key == LogicalKeyboardKey.keyK) {
+        YouTubeVideoSurface.toggleActivePlay();
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.keyJ) {
+        YouTubeVideoSurface.activeSeekBy(const Duration(seconds: -10));
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.keyL) {
+        YouTubeVideoSurface.activeSeekBy(const Duration(seconds: 10));
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.keyM) {
+        YouTubeVideoSurface.toggleActiveMute();
+        return KeyEventResult.handled;
+      }
+    }
+
     if (key == LogicalKeyboardKey.space || key == LogicalKeyboardKey.keyN) {
       slideshow.goNext();
       return KeyEventResult.handled;
@@ -266,12 +290,14 @@ class _PresenterViewState extends State<PresenterView> {
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
-                        IgnorePointer(
-                          child: PresentationStage(
-                            entry: entry,
-                            slideIndex: slideshow.slideIndex,
-                            entryIndex: slideshow.currentIndex,
-                          ),
+                        // Interactive on purpose: a YouTube element on
+                        // the slide has its own play/pause/seek/mute
+                        // controls and must be usable right here, in the
+                        // window the presenter is looking at.
+                        PresentationStage(
+                          entry: entry,
+                          slideIndex: slideshow.slideIndex,
+                          entryIndex: slideshow.currentIndex,
                         ),
                         // Black screen (B key) mirrors the audience view.
                         if (slideshow.blackScreen)
@@ -350,7 +376,9 @@ class _PresenterViewState extends State<PresenterView> {
                     style: theme.textTheme.bodyMedium?.copyWith(
                         color: theme.colorScheme.onSurfaceVariant),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 12),
+                  const _VideoTransportPanel(),
+                  const SizedBox(height: 12),
                   Text(
                     'NEXT',
                     style: theme.textTheme.labelMedium?.copyWith(
@@ -481,6 +509,165 @@ class _Message extends StatelessWidget {
           OutlinedButton(onPressed: onBack, child: const Text('Back')),
         ],
       ),
+    );
+  }
+}
+
+
+/// Live transport controls for a YouTube element on the current slide.
+/// The mini preview above is interactive too, but it is scaled down; this
+/// panel gives the presenter comfortably sized play/pause, ±10 s, seek and
+/// mute controls plus keyboard hints. Hidden when the slide has no video.
+class _VideoTransportPanel extends StatefulWidget {
+  const _VideoTransportPanel();
+
+  @override
+  State<_VideoTransportPanel> createState() => _VideoTransportPanelState();
+}
+
+class _VideoTransportPanelState extends State<_VideoTransportPanel> {
+  double? _drag;
+
+  static String _fmt(Duration d) {
+    final total = d.isNegative ? 0 : d.inSeconds;
+    final m = total ~/ 60;
+    final s = total % 60;
+    if (m >= 60) {
+      return '${m ~/ 60}:${(m % 60).toString().padLeft(2, '0')}:'
+          '${s.toString().padLeft(2, '0')}';
+    }
+    return '$m:${s.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return ValueListenableBuilder<YouTubeVideoStatus>(
+      valueListenable: YouTubeVideoSurface.status,
+      builder: (context, v, _) {
+        if (!v.hasVideo) return const SizedBox.shrink();
+        if (!v.controllable) {
+          return Container(
+            margin: const EdgeInsets.only(bottom: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.smart_display_outlined,
+                    size: 16, color: theme.colorScheme.onSurfaceVariant),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Video controls are on the preview — click the player.',
+                    style: theme.textTheme.bodySmall
+                        ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
+        final ms = v.duration.inMilliseconds;
+        final frac = ms <= 0
+            ? 0.0
+            : (_drag ?? v.position.inMilliseconds / ms).clamp(0.0, 1.0);
+        return Container(
+          margin: const EdgeInsets.only(bottom: 4),
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.smart_display_outlined,
+                      size: 16, color: theme.colorScheme.primary),
+                  const SizedBox(width: 6),
+                  Text('VIDEO',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        letterSpacing: 1.1,
+                        fontWeight: FontWeight.w700,
+                        color: theme.colorScheme.primary,
+                      )),
+                  const Spacer(),
+                  Text('K play · J/L ±10s · M mute',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant)),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  IconButton(
+                    tooltip: 'Rewind 10 s (J)',
+                    icon: const Icon(Icons.replay_10_rounded),
+                    onPressed: () => YouTubeVideoSurface.activeSeekBy(
+                        const Duration(seconds: -10)),
+                  ),
+                  FilledButton(
+                    onPressed: YouTubeVideoSurface.toggleActivePlay,
+                    style: FilledButton.styleFrom(
+                      shape: const CircleBorder(),
+                      padding: const EdgeInsets.all(12),
+                    ),
+                    child: Icon(
+                      v.playing
+                          ? Icons.pause_rounded
+                          : Icons.play_arrow_rounded,
+                      size: 26,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Forward 10 s (L)',
+                    icon: const Icon(Icons.forward_10_rounded),
+                    onPressed: () => YouTubeVideoSurface.activeSeekBy(
+                        const Duration(seconds: 10)),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    tooltip: v.muted ? 'Unmute (M)' : 'Mute (M)',
+                    icon: Icon(v.muted
+                        ? Icons.volume_off_rounded
+                        : Icons.volume_up_rounded),
+                    onPressed: YouTubeVideoSurface.toggleActiveMute,
+                  ),
+                ],
+              ),
+              Row(
+                children: [
+                  Text(_fmt(v.position),
+                      style: theme.textTheme.labelSmall?.copyWith(
+                          fontFeatures: const [FontFeature.tabularFigures()])),
+                  Expanded(
+                    child: Slider(
+                      value: frac,
+                      onChanged: ms <= 0
+                          ? null
+                          : (x) => setState(() => _drag = x),
+                      onChangeEnd: (x) {
+                        final target = Duration(
+                            milliseconds: (ms * x).round());
+                        setState(() => _drag = null);
+                        YouTubeVideoSurface.activeSeekTo(target);
+                      },
+                    ),
+                  ),
+                  Text(_fmt(v.duration),
+                      style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                          fontFeatures: const [FontFeature.tabularFigures()])),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

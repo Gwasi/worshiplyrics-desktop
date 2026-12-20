@@ -12,6 +12,32 @@ import '../services/app_log.dart';
 import '../services/youtube_stream.dart';
 import 'youtube_embed_player.dart';
 
+/// Snapshot of the active YouTube element, shared with surfaces that drive
+/// it from outside the stage (the presenter view's control panel, keyboard
+/// shortcuts). Mirrors the last state of the most recently used
+/// [YouTubeVideoSurface] on this window.
+class YouTubeVideoStatus {
+  const YouTubeVideoStatus({
+    this.hasVideo = false,
+    this.controllable = false,
+    this.playing = false,
+    this.muted = false,
+    this.position = Duration.zero,
+    this.duration = Duration.zero,
+  });
+
+  /// A YouTube element is mounted on the current slide/editor.
+  final bool hasVideo;
+
+  /// It is attached to a native engine (not loading, not errored, not on
+  /// the IFrame fallback which provides YouTube's own controls).
+  final bool controllable;
+  final bool playing;
+  final bool muted;
+  final Duration position;
+  final Duration duration;
+}
+
 /// Native YouTube player for a canvas/deck element — the element's own video,
 /// not a slide background.
 ///
@@ -38,11 +64,53 @@ class YouTubeVideoSurface extends StatefulWidget {
   final bool tapToToggle;
   final bool autoplay;
 
+  /// State of the active player instance (last mounted or last used).
+  static final ValueNotifier<YouTubeVideoStatus> status =
+      ValueNotifier(const YouTubeVideoStatus());
+
+  static _YouTubeVideoSurfaceState? get _active =>
+      _YouTubeVideoSurfaceState._active;
+
+  /// Drive the active element from outside the stage (presenter panel /
+  /// keyboard shortcuts). Each returns false when no native engine is
+  /// attached, so callers can let the key fall through to navigation.
+  static Future<bool> toggleActivePlay() async {
+    final a = _active;
+    if (a == null || !a._controllable) return false;
+    await a._togglePlay();
+    return true;
+  }
+
+  static Future<bool> activeSeekBy(Duration delta) async {
+    final a = _active;
+    if (a == null || !a._controllable) return false;
+    await a._seekBy(delta);
+    return true;
+  }
+
+  static Future<bool> activeSeekTo(Duration target) async {
+    final a = _active;
+    if (a == null || !a._controllable) return false;
+    await a._seekTo(target);
+    return true;
+  }
+
+  static Future<bool> toggleActiveMute() async {
+    final a = _active;
+    if (a == null || !a._controllable) return false;
+    await a._toggleMute();
+    return true;
+  }
+
   @override
   State<YouTubeVideoSurface> createState() => _YouTubeVideoSurfaceState();
 }
 
 class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
+  // Most-recently-used instance on this window; presenter panel + keys use it.
+  static final List<_YouTubeVideoSurfaceState> _live = [];
+  static _YouTubeVideoSurfaceState? _active;
+
   vp.VideoPlayerController? _vc;
   Player? _mp;
   VideoController? _mpVideo;
@@ -65,9 +133,45 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
 
   bool get _usesMpv => Platform.isWindows || Platform.isLinux;
 
+  bool get _controllable =>
+      !_loading && !_error && !_useEmbed && (_vc != null || _mp != null);
+
+  void _makeActive() {
+    if (_active == this) return;
+    _active = this;
+    _publishStatus();
+  }
+
+  void _publishStatus() {
+    final a = _active;
+    if (a == null || !a.mounted) {
+      if (YouTubeVideoSurface.status.value.hasVideo) {
+        YouTubeVideoSurface.status.value = const YouTubeVideoStatus();
+      }
+      return;
+    }
+    YouTubeVideoSurface.status.value = YouTubeVideoStatus(
+      hasVideo: true,
+      controllable: a._controllable,
+      playing: a._playing,
+      muted: a._muted,
+      position: a._position,
+      duration: a._duration,
+    );
+  }
+
+  void _schedulePublish() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_active == this && mounted) _publishStatus();
+    });
+  }
+
   @override
   void initState() {
     super.initState();
+    _live.add(this);
+    _active = this;
+    _schedulePublish();
     _load();
   }
 
@@ -84,6 +188,12 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
   void dispose() {
     _hideTimer?.cancel();
     _teardown();
+    _live.remove(this);
+    if (_active == this) {
+      _active = _live.isEmpty ? null : _live.last;
+      // Clear after this frame so listeners are not rebuilt during dispose.
+      WidgetsBinding.instance.addPostFrameCallback((_) => _publishStatus());
+    }
     super.dispose();
   }
 
@@ -140,6 +250,7 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
         _duration = controller.value.duration;
         _loading = false;
       });
+      _schedulePublish();
       if (widget.autoplay) await controller.play();
     } catch (e) {
       appLog('element ${widget.videoId}: video_player init failed '
@@ -166,6 +277,7 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
       _position = value.position;
       _duration = value.duration;
     });
+    _schedulePublish();
     if (value.isPlaying) _scheduleHide();
   }
 
@@ -177,13 +289,16 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
     player.stream.playing.listen((playing) {
       if (!mounted) return;
       setState(() => _playing = playing);
+      _schedulePublish();
       if (playing) _scheduleHide();
     });
     player.stream.position.listen((position) {
       if (mounted) setState(() => _position = position);
+      _schedulePublish();
     });
     player.stream.duration.listen((duration) {
       if (mounted) setState(() => _duration = duration);
+      _schedulePublish();
     });
     player.stream.error.listen((e) {
       appLog('element ${widget.videoId}: mpv error: $e');
@@ -193,6 +308,7 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
       await player.open(Media(url.toString()), play: widget.autoplay);
       if (!mounted) return;
       setState(() => _loading = false);
+      _schedulePublish();
     } catch (e) {
       appLog('element ${widget.videoId}: mpv open failed '
           '${e.runtimeType}: $e');
@@ -214,6 +330,7 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
       _useEmbed = Platform.isMacOS;
       _error = !_useEmbed;
     });
+    _schedulePublish();
   }
 
   // ---------------------------------------------------------------- controls
@@ -258,6 +375,7 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
       await _mp?.setVolume(mute ? 0 : 100);
     }
     if (mounted) setState(() => _muted = mute);
+    _schedulePublish();
   }
 
   void _bumpControls() {
@@ -290,6 +408,7 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
 
   @override
   Widget build(BuildContext context) {
+    if (_active == this) _schedulePublish();
     if (_useEmbed) {
       return YouTubeEmbedPlayer(videoId: widget.videoId, expand: true);
     }
@@ -297,8 +416,12 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
       final compact = constraints.maxWidth < 240;
       final veryCompact = constraints.maxWidth < 150;
       return MouseRegion(
-        onHover: (_) => _bumpControls(),
+        onHover: (_) {
+          _makeActive();
+          _bumpControls();
+        },
         child: GestureDetector(
+          onTapDown: (_) => _makeActive(),
           onTap: widget.tapToToggle ? _togglePlay : _bumpControls,
           child: Stack(
             fit: StackFit.expand,
