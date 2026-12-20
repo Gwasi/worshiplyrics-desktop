@@ -18,8 +18,8 @@ on: windows-x64 on an x64 PC, windows-arm64 on a Windows on Arm PC.
    - compile the installer
 
 Result:
-  x64:   dist\WorshipLyrics-1.0.0-windows-x64-setup.exe
-  arm64: dist\WorshipLyrics-1.0.0-windows-arm64-setup.exe
+  x64:   dist\WorshipLyrics-1.0.1-windows-x64-setup.exe
+  arm64: dist\WorshipLyrics-1.0.1-windows-arm64-setup.exe
 
 If Inno Setup cannot be installed automatically, a ZIP of the release
 folder is produced instead; install Inno Setup from
