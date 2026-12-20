@@ -129,6 +129,9 @@ class _YouTubeInlinePlayerState extends State<YouTubeInlinePlayer> {
     }
   }
 
+  /// Hard cap for one mpv open (network streams can stall mid-connect).
+  static const Duration _openTimeout = Duration(seconds: 20);
+
   /// Windows/Linux playback via media_kit (mpv).
   Future<void> _startMediaKit() async {
     try {
@@ -155,7 +158,7 @@ class _YouTubeInlinePlayerState extends State<YouTubeInlinePlayer> {
       p.stream.duration.listen((d) {
         if (mounted) setState(() => _mpDuration = d);
       });
-      await p.open(Media(url.toString()), play: true);
+      await p.open(Media(url.toString()), play: true).timeout(_openTimeout);
       if (!mounted) {
         p.dispose();
         _mp = null;

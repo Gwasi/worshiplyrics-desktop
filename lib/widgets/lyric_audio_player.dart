@@ -169,6 +169,9 @@ class _LyricAudioPlayerState extends State<LyricAudioPlayer>
     }
   }
 
+  /// Hard cap for one mpv open (network streams can stall mid-connect).
+  static const Duration _openTimeout = Duration(seconds: 20);
+
   /// Windows/Linux playback via media_kit (mpv): same controls, different
   /// engine — video_player simply has no Windows implementation.
   Future<void> _initWithMediaKit(String id) async {
@@ -192,7 +195,7 @@ class _LyricAudioPlayerState extends State<LyricAudioPlayer>
           _spin.stop();
         }
       });
-      await p.open(Media(url.toString()), play: true);
+      await p.open(Media(url.toString()), play: true).timeout(_openTimeout);
       if (!mounted) {
         p.dispose();
         _mp = null;

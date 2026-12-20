@@ -161,6 +161,9 @@ class _YouTubeEmbedPlayerState extends State<YouTubeEmbedPlayer> {
     }
   }
 
+  /// Hard cap for one mpv open (network streams can stall mid-connect).
+  static const Duration _openTimeout = Duration(seconds: 20);
+
   Future<void> _tryNative() async {
     final url = await YoutubeStream.muxedStream(widget.videoId);
     if (url == null || !mounted) return;
@@ -168,7 +171,7 @@ class _YouTubeEmbedPlayerState extends State<YouTubeEmbedPlayer> {
       final p = Player();
       _mp = p;
       _mpVideo = VideoController(p);
-      await p.open(Media(url.toString()), play: true);
+      await p.open(Media(url.toString()), play: true).timeout(_openTimeout);
       if (mounted) setState(() {});
     } catch (_) {
       _mp?.dispose();
