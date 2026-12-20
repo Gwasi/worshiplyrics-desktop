@@ -95,19 +95,37 @@ download_and_verify(
 
 check_directory_exists_and_not_empty(${LIBMPV_SRC} LIBMPV_SRC_VALID)
 
+# Extract the libmpv archive. Prefer real 7-Zip (present on GitHub runners):
+# CMake's libarchive-backed `tar` cannot decode every .7z stream (newer LZMA2
+# archives fail with "Lzma library error: Invalid options").
+find_program(SEVENZ_EXECUTABLE
+  NAMES 7z 7za
+  PATHS "C:/Program Files/7-Zip" "C:/Program Files (x86)/7-Zip"
+)
+
 # Extract the libmpv archive.
 if(NOT LIBMPV_SRC_VALID)
   message(STATUS "Extracting ${LIBMPV}...")
   make_directory("${LIBMPV_SRC}")
   add_custom_target("${PROJECT_NAME}_LIBMPV_EXTRACT" ALL)
-  add_custom_command(
-    TARGET "${PROJECT_NAME}_LIBMPV_EXTRACT"
-    COMMAND "${CMAKE_COMMAND}" -E tar xzf "\"${LIBMPV_ARCHIVE}\""
-    COMMAND xcopy "\"${LIBMPV_SRC}/include/mpv\"" "\"${LIBMPV_SRC}/mpv\"" /E /H /C /I
-    COMMAND rmdir "\"${LIBMPV_SRC}/include\"" /S /Q
-    COMMAND ren "\"${LIBMPV_SRC}/mpv\"" "\"include\""
-    WORKING_DIRECTORY "${LIBMPV_SRC}"
-  )
+  if(SEVENZ_EXECUTABLE)
+    add_custom_command(
+      TARGET "${PROJECT_NAME}_LIBMPV_EXTRACT"
+      POST_BUILD
+      COMMAND "${SEVENZ_EXECUTABLE}" x -y "-o${LIBMPV_SRC}" "${LIBMPV_ARCHIVE}"
+      WORKING_DIRECTORY "${LIBMPV_SRC}"
+    )
+  else()
+    add_custom_command(
+      TARGET "${PROJECT_NAME}_LIBMPV_EXTRACT"
+      POST_BUILD
+      COMMAND "${CMAKE_COMMAND}" -E tar xzf "\"${LIBMPV_ARCHIVE}\""
+      COMMAND xcopy "\"${LIBMPV_SRC}/include/mpv\"" "\"${LIBMPV_SRC}/mpv\"" /E /H /C /I
+      COMMAND rmdir "\"${LIBMPV_SRC}/include\"" /S /Q
+      COMMAND ren "\"${LIBMPV_SRC}/mpv\"" "\"include\""
+      WORKING_DIRECTORY "${LIBMPV_SRC}"
+    )
+  endif()
 endif()
 
 # ------------------------------------------------------------------------------
@@ -143,11 +161,21 @@ if(NOT ANGLE_SRC_VALID)
   message(STATUS "Extracting ${ANGLE}...")
   make_directory("${ANGLE_SRC}")
   add_custom_target("${PROJECT_NAME}_ANGLE_EXTRACT" ALL)
-  add_custom_command(
-    TARGET "${PROJECT_NAME}_ANGLE_EXTRACT"
-    COMMAND "${CMAKE_COMMAND}" -E tar xzf "\"${ANGLE_ARCHIVE}\""
-    WORKING_DIRECTORY "${ANGLE_SRC}"
-  )
+  if(SEVENZ_EXECUTABLE)
+    add_custom_command(
+      TARGET "${PROJECT_NAME}_ANGLE_EXTRACT"
+      POST_BUILD
+      COMMAND "${SEVENZ_EXECUTABLE}" x -y "-o${ANGLE_SRC}" "${ANGLE_ARCHIVE}"
+      WORKING_DIRECTORY "${ANGLE_SRC}"
+    )
+  else()
+    add_custom_command(
+      TARGET "${PROJECT_NAME}_ANGLE_EXTRACT"
+      POST_BUILD
+      COMMAND "${CMAKE_COMMAND}" -E tar xzf "\"${ANGLE_ARCHIVE}\""
+      WORKING_DIRECTORY "${ANGLE_SRC}"
+    )
+  endif()
 endif()
 
 # ------------------------------------------------------------------------------
