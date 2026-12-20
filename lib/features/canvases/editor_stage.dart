@@ -379,7 +379,10 @@ extension EditorBody on _CanvasEditorPageState {
           if (editing && el is CanvasTextElement)
             _buildInlineEditor(el)
           else
-            CanvasElementView(element: el, youtubeInteractive: false),
+            CanvasElementView(
+                element: el,
+                youtubeInteractive: false,
+                youtubePlayable: true),
           // Outline (web: 3px solid primary / muted when locked / faint
           // dashed when unselected — solid faint line natively).
           Positioned.fill(

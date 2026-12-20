@@ -1,0 +1,522 @@
+import 'dart:async';
+import 'dart:io' show Platform;
+
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/material.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'package:video_player/video_player.dart' as vp;
+
+import '../services/youtube_stream.dart';
+
+/// Native YouTube player for a canvas/deck element — the element's own video,
+/// not a slide background.
+///
+/// No webview: the stream is extracted natively and played by video_player
+/// (macOS) or media_kit/mpv (Windows/Linux), with custom controls
+/// (play/pause, ±10 s, seek, mute) so the video is usable inside a deck.
+///
+/// Used by the editor stage, the slideshow and the deck player. Small
+/// thumbnails keep using the static poster image.
+class YouTubeVideoSurface extends StatefulWidget {
+  const YouTubeVideoSurface({
+    super.key,
+    required this.videoId,
+    this.thumbnailUrl,
+    this.tapToToggle = true,
+    this.autoplay = false,
+  });
+
+  final String videoId;
+  final String? thumbnailUrl;
+
+  /// Tapping the video toggles playback. The editor disables this so a tap
+  /// selects/drags the element instead; the on-screen buttons still work.
+  final bool tapToToggle;
+  final bool autoplay;
+
+  @override
+  State<YouTubeVideoSurface> createState() => _YouTubeVideoSurfaceState();
+}
+
+class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
+  vp.VideoPlayerController? _vc;
+  Player? _mp;
+  VideoController? _mpVideo;
+
+  bool _loading = true;
+  bool _error = false;
+  bool _playing = false;
+  bool _muted = false;
+  Duration _position = Duration.zero;
+  Duration _duration = Duration.zero;
+
+  bool _controlsVisible = true;
+  Timer? _hideTimer;
+  double? _dragFraction;
+
+  bool get _usesMpv => Platform.isWindows || Platform.isLinux;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant YouTubeVideoSurface oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.videoId != widget.videoId) {
+      _teardown();
+      _load();
+    }
+  }
+
+  @override
+  void dispose() {
+    _hideTimer?.cancel();
+    _teardown();
+    super.dispose();
+  }
+
+  void _teardown() {
+    _vc?.removeListener(_onVideoPlayerChanged);
+    _vc?.dispose();
+    _vc = null;
+    _mp?.dispose();
+    _mp = null;
+    _mpVideo = null;
+    _playing = false;
+    _position = Duration.zero;
+    _duration = Duration.zero;
+    _loading = true;
+    _error = false;
+  }
+
+  Future<void> _load() async {
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = false;
+      });
+    }
+    // Audio matters for an element, so muxed first; silent video-only is the
+    // fallback for videos that only publish adaptive streams.
+    final muxed = await YoutubeStream.muxedStream(widget.videoId);
+    final url = muxed ?? await YoutubeStream.videoStream(widget.videoId);
+    if (!mounted) return;
+    if (url == null) {
+      setState(() {
+        _loading = false;
+        _error = true;
+      });
+      return;
+    }
+    if (_usesMpv) {
+      await _initMpv(url);
+    } else {
+      await _initVideoPlayer(url);
+    }
+  }
+
+  Future<void> _initVideoPlayer(Uri url) async {
+    final controller = vp.VideoPlayerController.networkUrl(url);
+    try {
+      await controller.initialize();
+      await controller.setLooping(false);
+      controller.addListener(_onVideoPlayerChanged);
+      if (!mounted) {
+        await controller.dispose();
+        return;
+      }
+      setState(() {
+        _vc = controller;
+        _duration = controller.value.duration;
+        _loading = false;
+      });
+      if (widget.autoplay) await controller.play();
+    } catch (_) {
+      await controller.dispose();
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = true;
+      });
+    }
+  }
+
+  void _onVideoPlayerChanged() {
+    final controller = _vc;
+    if (controller == null || !mounted) return;
+    final value = controller.value;
+    // Repaint on play/pause transitions and ~4×/s while playing.
+    final bucket = value.position.inMilliseconds ~/ 250;
+    if (value.isPlaying == _playing &&
+        bucket == _position.inMilliseconds ~/ 250 &&
+        value.duration == _duration) {
+      return;
+    }
+    setState(() {
+      _playing = value.isPlaying;
+      _position = value.position;
+      _duration = value.duration;
+    });
+    if (value.isPlaying) _scheduleHide();
+  }
+
+  Future<void> _initMpv(Uri url) async {
+    final player = Player();
+    final video = VideoController(player);
+    _mp = player;
+    _mpVideo = video;
+    player.stream.playing.listen((playing) {
+      if (!mounted) return;
+      setState(() => _playing = playing);
+      if (playing) _scheduleHide();
+    });
+    player.stream.position.listen((position) {
+      if (mounted) setState(() => _position = position);
+    });
+    player.stream.duration.listen((duration) {
+      if (mounted) setState(() => _duration = duration);
+    });
+    player.stream.error.listen((_) {
+      if (mounted) setState(() => _error = true);
+    });
+    try {
+      await player.open(Media(url.toString()), play: widget.autoplay);
+      if (!mounted) return;
+      setState(() => _loading = false);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = true;
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------- controls
+
+  Future<void> _togglePlay() async {
+    _bumpControls();
+    if (_vc != null) {
+      final controller = _vc!;
+      if (controller.value.isPlaying) {
+        await controller.pause();
+      } else {
+        await controller.play();
+      }
+      return;
+    }
+    await _mp?.playOrPause();
+  }
+
+  Future<void> _seekBy(Duration delta) async {
+    _bumpControls();
+    final target = _position + delta;
+    await _seekTo(target < Duration.zero ? Duration.zero : target);
+  }
+
+  Future<void> _seekTo(Duration target) async {
+    final max = _duration;
+    final clamped = target > max ? max : target;
+    if (_vc != null) {
+      await _vc!.seekTo(clamped);
+    } else {
+      await _mp?.seek(clamped);
+    }
+    if (mounted) setState(() => _position = clamped);
+  }
+
+  Future<void> _toggleMute() async {
+    _bumpControls();
+    final mute = !_muted;
+    if (_vc != null) {
+      await _vc!.setVolume(mute ? 0 : 1);
+    } else {
+      await _mp?.setVolume(mute ? 0 : 100);
+    }
+    if (mounted) setState(() => _muted = mute);
+  }
+
+  void _bumpControls() {
+    _hideTimer?.cancel();
+    if (!_controlsVisible) setState(() => _controlsVisible = true);
+    _scheduleHide();
+  }
+
+  void _scheduleHide() {
+    _hideTimer?.cancel();
+    if (!_playing) return;
+    _hideTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted) setState(() => _controlsVisible = false);
+    });
+  }
+
+  static String _format(Duration d) {
+    final total = d.inSeconds;
+    final m = total ~/ 60;
+    final s = total % 60;
+    if (m >= 60) {
+      final h = m ~/ 60;
+      return '$h:${(m % 60).toString().padLeft(2, '0')}:'
+          '${s.toString().padLeft(2, '0')}';
+    }
+    return '$m:${s.toString().padLeft(2, '0')}';
+  }
+
+  // ------------------------------------------------------------------- build
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(builder: (context, constraints) {
+      final compact = constraints.maxWidth < 240;
+      final veryCompact = constraints.maxWidth < 150;
+      return MouseRegion(
+        onHover: (_) => _bumpControls(),
+        child: GestureDetector(
+          onTap: widget.tapToToggle ? _togglePlay : _bumpControls,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              ColoredBox(color: Colors.black, child: _surface()),
+              if (_loading)
+                const Center(
+                  child: SizedBox(
+                    width: 28,
+                    height: 28,
+                    child: CircularProgressIndicator(strokeWidth: 2.5),
+                  ),
+                ),
+              if (_error) _errorLayer(compact),
+              if (!_loading && !_error) ...[
+                if (!_playing)
+                  Center(
+                    child: _RoundButton(
+                      icon: Icons.play_arrow_rounded,
+                      size: veryCompact ? 34 : 54,
+                      iconSize: veryCompact ? 22 : 34,
+                      onPressed: _togglePlay,
+                    ),
+                  ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: IgnorePointer(
+                    ignoring: !_controlsVisible && _playing,
+                    child: AnimatedOpacity(
+                      opacity: _controlsVisible || !_playing ? 1 : 0,
+                      duration: const Duration(milliseconds: 180),
+                      child: _controlBar(compact, veryCompact),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    });
+  }
+
+  Widget _surface() {
+    if (_mpVideo != null) {
+      return IgnorePointer(
+        child: Video(controller: _mpVideo!, fit: BoxFit.cover),
+      );
+    }
+    final controller = _vc;
+    if (controller == null || !controller.value.isInitialized) {
+      return const SizedBox.expand();
+    }
+    final size = controller.value.size;
+    return IgnorePointer(
+      child: FittedBox(
+        fit: BoxFit.cover,
+        clipBehavior: Clip.hardEdge,
+        child: SizedBox(
+          width: size.width == 0 ? 16 : size.width,
+          height: size.height == 0 ? 9 : size.height,
+          child: vp.VideoPlayer(controller),
+        ),
+      ),
+    );
+  }
+
+  Widget _errorLayer(bool compact) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (widget.thumbnailUrl != null)
+          Opacity(
+            opacity: 0.55,
+            child: CachedNetworkImage(
+              imageUrl: widget.thumbnailUrl!,
+              fit: BoxFit.cover,
+              errorWidget: (_, _, _) => const SizedBox.shrink(),
+            ),
+          ),
+        Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (!compact)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 6),
+                  child: Text(
+                    'Video unavailable',
+                    style: TextStyle(color: Colors.white70, fontSize: 12),
+                  ),
+                ),
+              TextButton.icon(
+                onPressed: () => launchUrl(
+                  Uri.parse('https://www.youtube.com/watch?v=${widget.videoId}'),
+                  mode: LaunchMode.externalApplication,
+                ),
+                icon: const Icon(Icons.open_in_new, size: 14, color: Colors.white),
+                label: const Text(
+                  'Open in YouTube',
+                  style: TextStyle(color: Colors.white, fontSize: 12),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _controlBar(bool compact, bool veryCompact) {
+    final durationMs = _duration.inMilliseconds;
+    final fraction = durationMs <= 0
+        ? 0.0
+        : (_dragFraction ?? _position.inMilliseconds / durationMs).clamp(0.0, 1.0);
+
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0x00000000), Color(0xCC000000)],
+        ),
+      ),
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(veryCompact ? 2 : 6, 10, veryCompact ? 2 : 6, 2),
+        child: Row(
+          children: [
+            _barButton(
+              _playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+              _togglePlay,
+              veryCompact,
+            ),
+            if (!veryCompact) ...[
+              _barButton(Icons.replay_10_rounded, () => _seekBy(const Duration(seconds: -10)), compact),
+              _barButton(Icons.forward_10_rounded, () => _seekBy(const Duration(seconds: 10)), compact),
+            ],
+            if (!compact)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Text(
+                  _format(_position),
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 10,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            Expanded(
+              child: SliderTheme(
+                data: SliderThemeData(
+                  trackHeight: 2,
+                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
+                  overlayShape: const RoundSliderOverlayShape(overlayRadius: 10),
+                  activeTrackColor: Colors.white,
+                  inactiveTrackColor: Colors.white24,
+                  thumbColor: Colors.white,
+                ),
+                child: Slider(
+                  value: fraction,
+                  onChanged: (v) => setState(() => _dragFraction = v),
+                  onChangeEnd: (v) {
+                    final target = Duration(
+                        milliseconds: (durationMs * v).round());
+                    setState(() => _dragFraction = null);
+                    _seekTo(target);
+                  },
+                ),
+              ),
+            ),
+            if (!compact)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Text(
+                  _format(_duration),
+                  style: const TextStyle(
+                    color: Colors.white70,
+                    fontSize: 10,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            _barButton(
+              _muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+              _toggleMute,
+              compact,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _barButton(IconData icon, VoidCallback onPressed, bool compact) {
+    final size = compact ? 26.0 : 30.0;
+    return SizedBox(
+      width: size,
+      height: size,
+      child: IconButton(
+        onPressed: onPressed,
+        icon: Icon(icon, color: Colors.white, size: compact ? 16 : 18),
+        padding: EdgeInsets.zero,
+        visualDensity: VisualDensity.compact,
+        splashRadius: 16,
+      ),
+    );
+  }
+}
+
+/// Circular translucent play button used over the video.
+class _RoundButton extends StatelessWidget {
+  const _RoundButton({
+    required this.icon,
+    required this.size,
+    required this.iconSize,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final double size;
+  final double iconSize;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.black54,
+      shape: const CircleBorder(),
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onPressed,
+        child: SizedBox(
+          width: size,
+          height: size,
+          child: Icon(icon, color: Colors.white, size: iconSize),
+        ),
+      ),
+    );
+  }
+}

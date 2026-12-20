@@ -11,6 +11,7 @@ import '../../models/canvas.dart' as cm show TextAlign;
 import '../../models/canvas.dart' hide Canvas, TextAlign;
 import '../../services/pending_uploads.dart';
 import '../../widgets/video_background.dart';
+import '../../widgets/youtube_video_surface.dart';
 import 'canvas_fonts.dart';
 import 'svg_path.dart';
 
@@ -149,7 +150,8 @@ class _SlideContent extends StatelessWidget {
               effectSpeed: el.effectSpeed,
               child: Transform.rotate(
                 angle: (el.rotation ?? 0) * math.pi / 180,
-                child: CanvasElementView(element: el),
+                child: CanvasElementView(
+                    element: el, youtubePlayable: playVideo),
               ),
             ),
           ),
@@ -258,10 +260,16 @@ class CanvasElementView extends StatelessWidget {
     super.key,
     required this.element,
     this.youtubeInteractive = true,
+    this.youtubePlayable = false,
   });
 
   final CanvasElement element;
   final bool youtubeInteractive;
+
+  /// Play YouTube elements natively (with controls) instead of showing the
+  /// poster thumbnail. True in the editor, slideshow and deck player; false
+  /// in thumbnails and navigator previews so they stay cheap.
+  final bool youtubePlayable;
 
   @override
   Widget build(BuildContext context) {
@@ -269,7 +277,11 @@ class CanvasElementView extends StatelessWidget {
     if (el is CanvasTextElement) return _TextElementView(el: el);
     if (el is CanvasImageElement) return _ImageElementView(el: el);
     if (el is CanvasYoutubeElement) {
-      return _YoutubeElementView(el: el, interactive: youtubeInteractive);
+      return _YoutubeElementView(
+        el: el,
+        interactive: youtubeInteractive,
+        playable: youtubePlayable,
+      );
     }
     if (el is CanvasShapeElement) {
       final isConnector =
@@ -535,13 +547,26 @@ List<double> _lerpMatrix(List<double> a, List<double> b, double t) => [
 /// YouTube element — thumbnail + play badge (no native embed; tap opens the
 /// browser), matching the web's static placeholder rendering.
 class _YoutubeElementView extends StatelessWidget {
-  const _YoutubeElementView({required this.el, this.interactive = true});
+  const _YoutubeElementView({
+    required this.el,
+    this.interactive = true,
+    this.playable = false,
+  });
   final CanvasYoutubeElement el;
   final bool interactive;
+  final bool playable;
 
   @override
   Widget build(BuildContext context) {
     final id = youtubeIdFromUrl(el.url);
+    // Presentation/editing: the element is a real, controllable video.
+    if (playable && id != null) {
+      return YouTubeVideoSurface(
+        videoId: id,
+        thumbnailUrl: youtubeThumbnailUrl(id),
+        tapToToggle: interactive,
+      );
+    }
     return GestureDetector(
       // YouTube cannot be embedded natively (no webview): show the
       // thumbnail and open the video in the browser on tap.

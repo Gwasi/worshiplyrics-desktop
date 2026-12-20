@@ -295,7 +295,10 @@ class _DeckViewPageState extends State<DeckViewPage> {
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
-                              Center(child: CanvasSlideView(slide: slides[i], playVideo: true)),
+                              // Thumbnails stay static (one player per
+                              // slide would be wasteful); the stage above
+                              // plays the current slide's media.
+                              Center(child: CanvasSlideView(slide: slides[i])),
                               Positioned(
                                 bottom: 4,
                                 right: 4,
