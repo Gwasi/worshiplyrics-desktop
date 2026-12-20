@@ -69,3 +69,20 @@ YouTube backgrounds.
 ## Copyright and trademark info
 
 © 2026 WorshipLyrics.me
+
+## Screenshots (capture on Windows, 1920×1080, real PNG, ≤ 50 MB)
+
+Minimum: 1 desktop screenshot at 1366×768 or larger. Recommended: 4.
+Use `Win + PrtScn` (full-resolution PNG in Pictures\Screenshots); region snips
+from `Win + Shift + S` are often below the minimum size and get rejected.
+
+| # | Capture | Caption (≤ 200 chars) |
+|---|---|---|
+| 1 | Slideshow with a YouTube video background | Full-screen lyrics with a video background — readable from the back of the room |
+| 2 | Chord sheet, transposed to another key | Transpose any chord sheet to another key in one click |
+| 3 | Deck editor with an element selected (rotation handle visible) | Build slides on a canvas: text, images, shapes, rotation and transitions |
+| 4 | Presenter view on the laptop screen | Presenter view: current slide, next slide and an elapsed timer |
+
+Optional extras already generated in `windows/store/`:
+`store_logo_50.png` (Store logo), `tile_300.png` (1:1 app tile icon),
+`tile_150.png`, `wide_310x150.png`. Poster/box art does not apply to apps.
