@@ -108,12 +108,25 @@ class YoutubeStream {
     if (pending != null) return pending;
     // Block body: `Map.remove` returns the removed future, and `whenComplete`
     // would wait on it — a self-deadlock that never resolved.
-    final future = _extract(videoId).whenComplete(() {
+    // A stalled network must not leave players spinning forever: bound the
+    // extraction and report it as a failure (players then show their
+    // fallback instead of an endless loading state).
+    final future = _extract(videoId)
+        .timeout(_extractTimeout)
+        .onError((Object? e, StackTrace? st) {
+          appLog('$videoId extraction timeout/failed: $e');
+          _failedAt[videoId] = DateTime.now();
+          return YouTubeStreams.empty;
+        })
+        .whenComplete(() {
       _inflight.remove(videoId);
     });
     _inflight[videoId] = future;
     return future;
   }
+
+  /// Hard cap for one extraction (watch page + player API + manifest).
+  static const Duration _extractTimeout = Duration(seconds: 25);
 
   static Future<YouTubeStreams> _extract(String videoId) async {
     final sw = Stopwatch()..start();

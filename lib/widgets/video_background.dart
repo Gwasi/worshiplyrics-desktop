@@ -159,7 +159,11 @@ class _VideoBackgroundState extends State<VideoBackground> {
       if (widget.muted) await p.setVolume(0);
       if (widget.loop) await p.setPlaylistMode(PlaylistMode.loop);
       debugLog('mpv opening (hw=$hardwareAcceleration)');
-      await p.open(Media(url.toString()), play: true);
+      // Bound the open: a stalled stream would otherwise leave the
+      // background on a blank layer forever instead of the fallback.
+      await p
+          .open(Media(url.toString()), play: true)
+          .timeout(_openTimeout);
       debugLog('mpv open returned: playing=${p.state.playing} '
           'buffering=${p.state.buffering}');
       if (!mounted) {
@@ -197,6 +201,9 @@ class _VideoBackgroundState extends State<VideoBackground> {
       if (mounted) setState(() => _failed = true);
     }
   }
+
+  /// Hard cap for one mpv open (network streams can stall mid-connect).
+  static const Duration _openTimeout = Duration(seconds: 20);
 
   @override
   void dispose() {

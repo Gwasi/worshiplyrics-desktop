@@ -14,6 +14,7 @@ import '../../core/lisu_keyboard.dart';
 import '../../core/utils.dart';
 import '../../models/canvas.dart';
 import '../../models/content_models.dart';
+import '../../services/app_log.dart';
 import '../../services/auth_service.dart';
 import '../../services/content_services.dart';
 import '../../state/editor_chrome.dart';
@@ -162,6 +163,8 @@ class _CanvasEditorPageState extends State<CanvasEditorPage> {
   double _zoom = 1;
   bool _uploading = false;
   bool _saving = false;
+  /// Inline save failure (shown under the app bar — no toasts by design).
+  String? _saveError;
   bool _immersive = false;
 
   // Field controllers (kept in sync with the selected element in build).
@@ -808,7 +811,10 @@ class _CanvasEditorPageState extends State<CanvasEditorPage> {
     if (_isHymn && _isPublic && _language.trim().isEmpty) {
       return;
     }
-    setState(() => _saving = true);
+    setState(() {
+      _saving = true;
+      _saveError = null;
+    });
     try {
       // Hymn numbers auto-assign per language, starting at 0001, when blank.
       var number = _hymnNumberCtrl.text.trim();
@@ -856,7 +862,9 @@ class _CanvasEditorPageState extends State<CanvasEditorPage> {
       if (!mounted) return;
       widget.onClose();
     } catch (e) {
-      debugPrint('[editor] save failed: $e');
+      appLog('[editor] save failed: $e');
+      final line = e.toString().split('\n').first;
+      if (mounted) setState(() => _saveError = 'Save failed: $line');
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -915,6 +923,18 @@ class _CanvasEditorPageState extends State<CanvasEditorPage> {
       child: Column(
         children: [
           _buildAppBar(theme),
+          if (_saveError != null)
+            Container(
+              width: double.infinity,
+              color: theme.colorScheme.errorContainer,
+              padding: const EdgeInsets.symmetric(
+                  horizontal: 12, vertical: 6),
+              child: Text(
+                _saveError!,
+                style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onErrorContainer),
+              ),
+            ),
           _buildToolbar(theme),
           Expanded(child: _buildBody(theme)),
         ],

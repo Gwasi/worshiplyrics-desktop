@@ -479,7 +479,11 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
       if (mounted) _failNative('mpv error');
     });
     try {
-      await player.open(Media(url.toString()), play: widget.autoplay);
+      // Bound the open: a stalled stream would otherwise leave the surface
+      // on its loading spinner forever (the clock never starts).
+      await player
+          .open(Media(url.toString()), play: widget.autoplay)
+          .timeout(_openTimeout);
       if (!mounted) return;
       setState(() => _loading = false);
       _schedulePublish();
@@ -493,6 +497,9 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
       _failNative('mpv open failed');
     }
   }
+
+  /// Hard cap for one mpv open (network streams can stall mid-connect).
+  static const Duration _openTimeout = Duration(seconds: 20);
 
   /// Native playback is impossible: on macOS hand the video to the approved
   /// YouTube IFrame layer (reliable, with YouTube's own controls); on

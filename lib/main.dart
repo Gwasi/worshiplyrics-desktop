@@ -11,6 +11,7 @@ import 'app.dart';
 import 'core/supabase_config.dart';
 import 'data/local_db.dart';
 import 'data/sync_service.dart';
+import 'services/app_log.dart';
 import 'services/pending_uploads.dart';
 import 'features/slideshow/audience_main.dart';
 
@@ -34,7 +35,14 @@ Future<void> main() async {
   );
   // Offline-first: open the local cache and start the sync engine before the
   // UI loads, so the app is usable (and complete) without a network.
-  await LocalDb.instance.init();
+  try {
+    await LocalDb.instance.init();
+  } catch (e) {
+    // Log before dying: on Windows a missing/mis-arch sqlite3.dll shows up
+    // here, and a silent crash leaves the user with a blank window.
+    appLog('LocalDb init failed: $e');
+    rethrow;
+  }
   SyncService.instance.start();
   // Reconnect hook: swap parked offline uploads for real URLs after every
   // successful sync, plus one sweep in case we launched online.

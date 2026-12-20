@@ -4,8 +4,10 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../data/local_db.dart';
 import '../models/canvas.dart';
 import '../models/content_models.dart';
+import '../services/app_log.dart';
 import '../services/content_services.dart';
 
 /// One resolved item ready for presentation. Mirrors the web slideshow
@@ -141,11 +143,19 @@ class SlideshowController extends ChangeNotifier {
     try {
       _queueRows = await _service.fetchQueue(userId);
       _resolved.clear();
-      // Resolve each queue item's content.
+      // Resolve each queue item's content. One unreadable item must not
+      // abort the whole load — that used to freeze the sidebar (every
+      // later add/remove reload threw before notifying listeners).
       for (final row in _queueRows) {
-        final entry = await _resolveRow(row);
-        if (entry != null) _resolved[row.id] = entry;
+        try {
+          final entry = await _resolveRow(row);
+          if (entry != null) _resolved[row.id] = entry;
+        } catch (e) {
+          appLog('queue: resolve ${row.itemType} ${row.id} failed: $e');
+        }
       }
+    } catch (e) {
+      appLog('queue: load failed: $e');
     } finally {
       isLoading = false;
       _clampToQueue();
@@ -156,7 +166,16 @@ class SlideshowController extends ChangeNotifier {
   Future<PresentationEntry?> _resolveRow(SlideshowQueueItem row) async {
     final custom = _customData[row.id];
     if (row.itemType == 'canvas' && row.canvasId != null) {
-      final canvas =
+      // Local-first (same as lyrics): the cache is complete after a sync,
+      // and a deck must still resolve when Supabase is unreachable —
+      // otherwise every queue reload throws and the sidebar freezes.
+      Map<String, dynamic>? canvas;
+      try {
+        canvas = await LocalDb.instance.row('canvases', row.canvasId!);
+      } catch (e) {
+        appLog('queue: local canvas read failed: $e');
+      }
+      canvas ??=
           await _client
               .from('canvases')
               .select('*')
@@ -244,12 +263,16 @@ class SlideshowController extends ChangeNotifier {
     final userId = _userId;
     if (userId == null) return;
     if (_queueRows.any((r) => r.lyricsId == lyric.id)) return;
-    await _service.add(
-      userId: userId,
-      itemType: 'lyrics',
-      lyricsId: lyric.id,
-      position: _queueRows.length,
-    );
+    try {
+      await _service.add(
+        userId: userId,
+        itemType: 'lyrics',
+        lyricsId: lyric.id,
+        position: _queueRows.length,
+      );
+    } catch (e) {
+      appLog('queue: add lyric ${lyric.id} failed: $e');
+    }
     if (backgroundImage != null) {
       // backgroundImage is stored on the row via custom data locally; mirror
       // web behaviour which stores it in localStorage custom data.
@@ -261,12 +284,16 @@ class SlideshowController extends ChangeNotifier {
     final userId = _userId;
     if (userId == null) return;
     if (_queueRows.any((r) => r.canvasId == canvas.id)) return;
-    await _service.add(
-      userId: userId,
-      itemType: 'canvas',
-      canvasId: canvas.id,
-      position: _queueRows.length,
-    );
+    try {
+      await _service.add(
+        userId: userId,
+        itemType: 'canvas',
+        canvasId: canvas.id,
+        position: _queueRows.length,
+      );
+    } catch (e) {
+      appLog('queue: add canvas ${canvas.id} failed: $e');
+    }
     await loadQueue();
   }
 
@@ -277,7 +304,11 @@ class SlideshowController extends ChangeNotifier {
     if (removedIndex <= currentIndex && currentIndex > 0) {
       currentIndex--;
     }
-    await _service.remove(row.id);
+    try {
+      await _service.remove(row.id);
+    } catch (e) {
+      appLog('queue: remove ${row.id} failed: $e');
+    }
     await loadQueue();
   }
 
@@ -286,7 +317,11 @@ class SlideshowController extends ChangeNotifier {
     if (userId == null) return;
     currentIndex = 0;
     slideIndex = 0;
-    await _service.clear(userId);
+    try {
+      await _service.clear(userId);
+    } catch (e) {
+      appLog('queue: clear failed: $e');
+    }
     await loadQueue();
   }
 
@@ -296,7 +331,11 @@ class SlideshowController extends ChangeNotifier {
     rows.insert(newIndex, item);
     _queueRows = rows;
     notifyListeners();
-    await _service.updatePositions(rows.map((r) => r.id).toList());
+    try {
+      await _service.updatePositions(rows.map((r) => r.id).toList());
+    } catch (e) {
+      appLog('queue: reorder failed: $e');
+    }
   }
 
   // -------------------------------------------------------------------------
