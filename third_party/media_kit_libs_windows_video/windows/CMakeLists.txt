@@ -95,30 +95,42 @@ download_and_verify(
 
 check_directory_exists_and_not_empty(${LIBMPV_SRC} LIBMPV_SRC_VALID)
 
-# Extract the libmpv archive. Prefer real 7-Zip (present on GitHub runners):
+# Extract the libmpv archive at configure time.
 # CMake's libarchive-backed `tar` cannot decode every .7z stream (newer LZMA2
-# archives fail with "Lzma library error: Invalid options").
+# archives fail with "Lzma library error: Invalid options"), so use real 7-Zip
+# when available (GitHub Windows runners ship it) and fall back to `cmake -E
+# tar` otherwise.
 find_program(SEVENZ_EXECUTABLE
   NAMES 7z 7za
   PATHS "C:/Program Files/7-Zip" "C:/Program Files (x86)/7-Zip"
 )
 
-# Extract the libmpv archive.
 if(NOT LIBMPV_SRC_VALID)
   message(STATUS "Extracting ${LIBMPV}...")
   make_directory("${LIBMPV_SRC}")
-  add_custom_target("${PROJECT_NAME}_LIBMPV_EXTRACT" ALL)
   if(SEVENZ_EXECUTABLE)
-    add_custom_command(
-      TARGET "${PROJECT_NAME}_LIBMPV_EXTRACT"
-      POST_BUILD
+    execute_process(
       COMMAND "${SEVENZ_EXECUTABLE}" x -y "-o${LIBMPV_SRC}" "${LIBMPV_ARCHIVE}"
-      WORKING_DIRECTORY "${LIBMPV_SRC}"
+      RESULT_VARIABLE LIBMPV_EXTRACT_RESULT
+      OUTPUT_QUIET
     )
+    if(NOT LIBMPV_EXTRACT_RESULT EQUAL 0)
+      message(FATAL_ERROR "Failed to extract ${LIBMPV}: ${LIBMPV_EXTRACT_RESULT}")
+    endif()
+    # The archive stores headers under include/mpv/ but media_kit_video
+    # includes <client.h> etc. directly; flatten like upstream's xcopy dance.
+    if(EXISTS "${LIBMPV_SRC}/include/mpv")
+      file(RENAME "${LIBMPV_SRC}/include/mpv" "${LIBMPV_SRC}/mpv_include")
+      file(REMOVE_RECURSE "${LIBMPV_SRC}/include")
+      file(RENAME "${LIBMPV_SRC}/mpv_include" "${LIBMPV_SRC}/include")
+    endif()
+    if(NOT EXISTS "${LIBMPV_SRC}/include/client.h")
+      message(FATAL_ERROR "libmpv headers missing after extraction: ${LIBMPV_SRC}/include/client.h")
+    endif()
   else()
+    add_custom_target("${PROJECT_NAME}_LIBMPV_EXTRACT" ALL)
     add_custom_command(
       TARGET "${PROJECT_NAME}_LIBMPV_EXTRACT"
-      POST_BUILD
       COMMAND "${CMAKE_COMMAND}" -E tar xzf "\"${LIBMPV_ARCHIVE}\""
       COMMAND xcopy "\"${LIBMPV_SRC}/include/mpv\"" "\"${LIBMPV_SRC}/mpv\"" /E /H /C /I
       COMMAND rmdir "\"${LIBMPV_SRC}/include\"" /S /Q
@@ -156,22 +168,26 @@ download_and_verify(
 
 check_directory_exists_and_not_empty(${ANGLE_SRC} ANGLE_SRC_VALID)
 
-# Extract the ANGLE archive.
+# Extract the ANGLE archive at configure time (see libmpv note above).
 if(NOT ANGLE_SRC_VALID)
   message(STATUS "Extracting ${ANGLE}...")
   make_directory("${ANGLE_SRC}")
-  add_custom_target("${PROJECT_NAME}_ANGLE_EXTRACT" ALL)
   if(SEVENZ_EXECUTABLE)
-    add_custom_command(
-      TARGET "${PROJECT_NAME}_ANGLE_EXTRACT"
-      POST_BUILD
+    execute_process(
       COMMAND "${SEVENZ_EXECUTABLE}" x -y "-o${ANGLE_SRC}" "${ANGLE_ARCHIVE}"
-      WORKING_DIRECTORY "${ANGLE_SRC}"
+      RESULT_VARIABLE ANGLE_EXTRACT_RESULT
+      OUTPUT_QUIET
     )
+    if(NOT ANGLE_EXTRACT_RESULT EQUAL 0)
+      message(FATAL_ERROR "Failed to extract ${ANGLE}: ${ANGLE_EXTRACT_RESULT}")
+    endif()
+    if(NOT EXISTS "${ANGLE_SRC}/include/EGL/egl.h")
+      message(FATAL_ERROR "ANGLE headers missing after extraction: ${ANGLE_SRC}/include/EGL/egl.h")
+    endif()
   else()
+    add_custom_target("${PROJECT_NAME}_ANGLE_EXTRACT" ALL)
     add_custom_command(
       TARGET "${PROJECT_NAME}_ANGLE_EXTRACT"
-      POST_BUILD
       COMMAND "${CMAKE_COMMAND}" -E tar xzf "\"${ANGLE_ARCHIVE}\""
       WORKING_DIRECTORY "${ANGLE_SRC}"
     )
