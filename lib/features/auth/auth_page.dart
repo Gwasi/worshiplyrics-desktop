@@ -1,7 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
+import 'package:supabase_flutter/supabase_flutter.dart'
+    show AuthException, AuthRetryableFetchException;
 
+import '../../services/app_log.dart';
 import '../../services/auth_service.dart';
 
 /// Port of src/pages/Auth.tsx — Sign In / Sign Up tabs, forgot password and
@@ -25,6 +30,13 @@ class _AuthPageState extends State<AuthPage>
   final _confirmPassword = TextEditingController();
   bool _loading = false;
   bool _showForgotPassword = false;
+  /// Inline feedback under the form (no toasts/snackbars by design).
+  String? _error;
+  bool _info = false;
+
+  /// Hard cap for an auth request so a stalled network can never leave the
+  /// button on "Signing in..." forever.
+  static const Duration _authTimeout = Duration(seconds: 20);
 
   @override
   void dispose() {
@@ -37,11 +49,56 @@ class _AuthPageState extends State<AuthPage>
     super.dispose();
   }
 
+  void _clearFeedback() {
+    if (_error != null) {
+      setState(() {
+        _error = null;
+        _info = false;
+      });
+    }
+  }
+
+  /// Short, human-readable reason for an auth failure.
+  static String _describeError(Object e) {
+    if (e is TimeoutException) {
+      return 'Request timed out. Check your internet connection and try again.';
+    }
+    if (e is AuthException) {
+      final msg = e.message.trim();
+      final lower = msg.toLowerCase();
+      final network = e is AuthRetryableFetchException ||
+          lower.contains('socketexception') ||
+          lower.contains('clientexception') ||
+          lower.contains('failed host lookup') ||
+          lower.contains('connection') ||
+          lower.contains('timed out');
+      if (network) {
+        return 'Could not reach the server. Check your internet connection and try again.';
+      }
+      if (msg.isNotEmpty) {
+        return msg[0].toUpperCase() + msg.substring(1);
+      }
+    }
+    final line = e.toString().split('\n').first.trim();
+    return line.isEmpty ? 'Something went wrong. Please try again.' : line;
+  }
+
   Future<void> _run(Future<void> Function() action) async {
-    setState(() => _loading = true);
+    setState(() {
+      _loading = true;
+      _error = null;
+      _info = false;
+    });
     try {
-      await action();
+      await action().timeout(_authTimeout);
     } catch (e) {
+      appLog('auth: ${e.runtimeType}: ${e.toString().split('\n').first}');
+      if (mounted) {
+        setState(() {
+          _error = _describeError(e);
+          _info = false;
+        });
+      }
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -50,7 +107,15 @@ class _AuthPageState extends State<AuthPage>
   Future<void> _signIn() => _run(() async {
         final auth = context.read<AuthService>();
         await auth.signIn(_email.text.trim(), _password.text);
-        if (mounted && context.mounted) context.go('/');
+        if (!mounted || !context.mounted) return;
+        if (auth.isAuthenticated) {
+          context.go('/');
+        } else if (mounted) {
+          setState(() {
+            _error = 'Sign-in did not complete. Please try again.';
+            _info = false;
+          });
+        }
       });
 
   Future<void> _signUp() => _run(() async {
@@ -60,11 +125,26 @@ class _AuthPageState extends State<AuthPage>
           password: _password.text,
           displayName: _displayName.text.trim(),
         );
+        if (!mounted) return;
+        if (!auth.isAuthenticated) {
+          // Email confirmation is on: the account exists but has no session
+          // yet, so tell the user instead of looking stuck.
+          setState(() {
+            _error =
+                'Account created. Check your email for a confirmation link, then sign in.';
+            _info = true;
+          });
+        }
       });
 
   Future<void> _forgotPassword() => _run(() async {
         final auth = context.read<AuthService>();
         await auth.sendPasswordReset(_email.text.trim());
+        if (!mounted) return;
+        setState(() {
+          _error = 'Password reset link sent. Check your email.';
+          _info = true;
+        });
       });
 
   Future<void> _updatePassword() async {
@@ -77,6 +157,11 @@ class _AuthPageState extends State<AuthPage>
     await _run(() async {
       final auth = context.read<AuthService>();
       await auth.updatePassword(_newPassword.text);
+      if (!mounted) return;
+      setState(() {
+        _error = 'Password updated.';
+        _info = true;
+      });
     });
   }
 
@@ -125,6 +210,37 @@ class _AuthPageState extends State<AuthPage>
     ]);
   }
 
+  /// Inline error/info banner shown inside the card (no toasts by design).
+  Widget _feedbackBox(ThemeData theme) {
+    final message = _error!;
+    final bg = _info
+        ? theme.colorScheme.secondaryContainer
+        : theme.colorScheme.errorContainer;
+    final fg = _info
+        ? theme.colorScheme.onSecondaryContainer
+        : theme.colorScheme.onErrorContainer;
+    return Container(
+      margin: const EdgeInsets.only(top: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(_info ? Icons.info_outline : Icons.error_outline,
+              size: 16, color: fg),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(message,
+                style: theme.textTheme.bodySmall?.copyWith(color: fg)),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildResetForm(ThemeData theme) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -148,9 +264,13 @@ class _AuthPageState extends State<AuthPage>
           onPressed: _loading ? null : _updatePassword,
           child: Text(_loading ? 'Updating...' : 'Update Password'),
         ),
+        if (_error != null) _feedbackBox(theme),
         const SizedBox(height: 8),
         TextButton.icon(
-          onPressed: () => context.go('/auth'),
+          onPressed: () {
+            _clearFeedback();
+            context.go('/auth');
+          },
           icon: const Icon(Icons.arrow_back, size: 16),
           label: const Text('Back to Sign In'),
         ),
@@ -173,9 +293,13 @@ class _AuthPageState extends State<AuthPage>
           onPressed: _loading ? null : _forgotPassword,
           child: Text(_loading ? 'Sending...' : 'Send Reset Link'),
         ),
+        if (_error != null) _feedbackBox(theme),
         const SizedBox(height: 8),
         TextButton.icon(
-          onPressed: () => setState(() => _showForgotPassword = false),
+          onPressed: () {
+            _clearFeedback();
+            setState(() => _showForgotPassword = false);
+          },
           icon: const Icon(Icons.arrow_back, size: 16),
           label: const Text('Back to Sign In'),
         ),
@@ -192,6 +316,7 @@ class _AuthPageState extends State<AuthPage>
             'and slide decks'),
         TabBar(
           controller: _tabs,
+          onTap: (_) => _clearFeedback(),
           tabs: const [Tab(text: 'Sign In'), Tab(text: 'Sign Up')],
         ),
         const SizedBox(height: 16),
@@ -220,8 +345,10 @@ class _AuthPageState extends State<AuthPage>
                     child: Text(_loading ? 'Signing in...' : 'Sign In'),
                   ),
                   TextButton(
-                    onPressed: () =>
-                        setState(() => _showForgotPassword = true),
+                    onPressed: () {
+                      _clearFeedback();
+                      setState(() => _showForgotPassword = true);
+                    },
                     child: Text(
                       'Forgot your password?',
                       style: TextStyle(
@@ -261,6 +388,7 @@ class _AuthPageState extends State<AuthPage>
             ],
           ),
         ),
+        if (_error != null) _feedbackBox(theme),
       ],
     );
   }
