@@ -9,6 +9,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'app.dart';
 import 'core/supabase_config.dart';
+import 'core/tls_roots.dart';
 import 'data/local_db.dart';
 import 'data/sync_service.dart';
 import 'services/app_log.dart';
@@ -29,6 +30,7 @@ void initDesktopPlatformMedia() {
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   initDesktopPlatformMedia();
+  await installBundledRootCertificates();
   await Supabase.initialize(
     url: SupabaseConfig.url,
     anonKey: SupabaseConfig.publishableKey,
@@ -60,6 +62,7 @@ Future<void> main() async {
 Future<void> audienceMain() async {
   WidgetsFlutterBinding.ensureInitialized();
   initDesktopPlatformMedia();
+  await installBundledRootCertificates();
   await Supabase.initialize(
     url: SupabaseConfig.url,
     anonKey: SupabaseConfig.publishableKey,

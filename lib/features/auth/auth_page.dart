@@ -66,6 +66,13 @@ class _AuthPageState extends State<AuthPage>
     if (e is AuthException) {
       final msg = e.message.trim();
       final lower = msg.toLowerCase();
+      final tls = lower.contains('handshake') ||
+          lower.contains('certificate_verify') ||
+          lower.contains('tls');
+      if (tls) {
+        return 'Could not establish a secure connection to the server. '
+            'Check that the Windows date and time are correct and try again.';
+      }
       final network = e is AuthRetryableFetchException ||
           lower.contains('socketexception') ||
           lower.contains('clientexception') ||
@@ -92,7 +99,9 @@ class _AuthPageState extends State<AuthPage>
     try {
       await action().timeout(_authTimeout);
     } catch (e) {
-      appLog('auth: ${e.runtimeType}: ${e.toString().split('\n').first}');
+      // Flatten multiline TLS errors so the OS detail is kept in the log.
+      final detail = e.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+      appLog('auth: ${e.runtimeType}: $detail');
       if (mounted) {
         setState(() {
           _error = _describeError(e);

@@ -64,7 +64,7 @@ jobs:
             --identity-name "$env:MSIX_IDENTITY_NAME" `
             --publisher "$env:MSIX_PUBLISHER" `
             --publisher-display-name "$env:MSIX_PUBLISHER_DISPLAY_NAME" `
-            --output-path dist --output-name "WorshipLyrics-1.0.3-windows-x64"
+            --output-path dist --output-name "WorshipLyrics-1.0.4-windows-x64"
 
       - uses: actions/upload-artifact@v4
         with:

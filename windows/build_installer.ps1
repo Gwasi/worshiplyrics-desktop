@@ -71,14 +71,14 @@ New-Item -ItemType Directory -Force -Path (Join-Path $root 'dist') | Out-Null
 $iss = if ($arch -eq 'arm64') { 'installer-arm64.iss' } else { 'installer.iss' }
 if ($iscc) {
   & $iscc (Join-Path $PSScriptRoot $iss)
-  Write-Host "Installer: $(Join-Path $root "dist\WorshipLyrics-1.0.3-windows-$arch-setup.exe")"
+  Write-Host "Installer: $(Join-Path $root "dist\WorshipLyrics-1.0.4-windows-$arch-setup.exe")"
 } else {
   Write-Host 'Inno Setup unavailable — producing a ZIP instead.'
   Write-Host 'Install Inno Setup from https://jrsoftware.org/isdl.php and re-run'
   Write-Host 'for the .exe installer.'
   Compress-Archive `
     -Path (Join-Path $root "build\windows\$arch\runner\Release\*") `
-    -DestinationPath (Join-Path $root "dist\WorshipLyrics-1.0.3-windows-$arch.zip") `
+    -DestinationPath (Join-Path $root "dist\WorshipLyrics-1.0.4-windows-$arch.zip") `
     -Force
-  Write-Host "Archive: $(Join-Path $root "dist\WorshipLyrics-1.0.3-windows-$arch.zip")"
+  Write-Host "Archive: $(Join-Path $root "dist\WorshipLyrics-1.0.4-windows-$arch.zip")"
 }
