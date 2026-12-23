@@ -48,10 +48,12 @@ class YouTubeStreams {
 
 /// Shared YouTube stream extraction for the native (non-webview) players.
 ///
-/// Extraction is slow (watch page + player API + signature deciphering), so:
+/// Extraction is slow (player API + manifest validation), so:
 ///  - one manifest fetch per video yields muxed + video-only, instead of every
 ///    caller asking separately (element muxed, then element video, then …);
-///  - one long-lived [YoutubeExplode] shares its player-script / n-sig caches;
+///  - each attempt uses a fresh HTTP client, because YouTube intermittently
+///    bot-checks a keep-alive connection (`LOGIN_REQUIRED: Sign in to confirm
+///    you're not a bot`) and then every retry on that same connection fails;
 ///  - results are memoized for [_ttl] and concurrent callers share one
 ///    in-flight future, so two players for the same video (presenter preview
 ///    + slide, editor + deck player) do a single extraction;
@@ -59,9 +61,19 @@ class YouTubeStreams {
 class YoutubeStream {
   YoutubeStream._();
 
-  static final YoutubeExplode _yt = YoutubeExplode(
-    httpClient: _RangeHeadHttpClient(),
-  );
+  /// Clients tried in turn. Android sdk-less is fast and needs no JS
+  /// deciphering; iOS is an independent client that fetches its own visitor
+  /// data. Explicit client lists are used so youtube_explode does not fall
+  /// back to the TV/watch-page path, which is usually bot-checked too.
+  static final List<YoutubeApiClient> _attemptClients = [
+    YoutubeApiClient.androidSdkless,
+    YoutubeApiClient.ios,
+  ];
+
+  static const int _maxAttempts = 5;
+  static const Duration _retryDelay = Duration(milliseconds: 300);
+  static const Duration _attemptTimeout = Duration(seconds: 10);
+  static const Duration _attemptBudget = Duration(seconds: 22);
 
   static final Map<String, YouTubeStreams> _cache = {};
   static final Map<String, DateTime> _cachedAt = {};
@@ -72,7 +84,12 @@ class YoutubeStream {
   static const _ttl = Duration(minutes: 110);
   static const _failTtl = Duration(seconds: 15);
 
-  static String _firstLine(Object e) => e.toString().split('\n').first;
+  /// Flattened error text so the useful `Reason:` line of a YouTube
+  /// playability error is kept in the one-line log entry.
+  static String _errorSummary(Object e) {
+    final flat = e.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+    return flat.length > 500 ? '${flat.substring(0, 500)}…' : flat;
+  }
 
   static String _describe(StreamInfo? s) =>
       s == null
@@ -125,45 +142,75 @@ class YoutubeStream {
     return future;
   }
 
-  /// Hard cap for one extraction (watch page + player API + manifest).
+  /// Hard cap for one extraction (multiple fresh-client attempts).
   static const Duration _extractTimeout = Duration(seconds: 25);
 
   static Future<YouTubeStreams> _extract(String videoId) async {
     final sw = Stopwatch()..start();
+    final deadline = DateTime.now().add(_attemptBudget);
     StreamManifest? manifest;
-    // youtube_explode 3.x defaults to the androidSdkless client (one player
-    // API POST, no player-script deciphering; falls back to tv itself).
-    // Skipping the watch-page prefetch halves the time (~0.5 s vs ~1 s) —
-    // the client still fetches it itself if a stream needs deciphering.
-    // If that ever fails, retry once with the watch page.
-    try {
-      manifest = await _yt.videos.streams.getManifest(
-        videoId,
-        requireWatchPage: false,
-      );
-    } catch (e) {
-      appLog(
-        '$videoId manifest fast failed (${sw.elapsedMilliseconds} ms) '
-        '${e.runtimeType}: ${_firstLine(e)}',
-      );
-    }
-    if (manifest == null ||
-        (manifest.muxed.isEmpty && manifest.videoOnly.isEmpty)) {
+    Object? lastError;
+    var attempt = 0;
+    var usedClient = '';
+    while (attempt < _maxAttempts && DateTime.now().isBefore(deadline)) {
+      final client = _attemptClients[attempt % _attemptClients.length];
+      final label = attempt.isEven ? 'androidSdkless' : 'ios';
+      final yt = YoutubeExplode(httpClient: _RangeHeadHttpClient());
+      final now = DateTime.now();
+      final remaining = deadline.difference(now);
+      final timeout =
+          remaining < _attemptTimeout ? remaining : _attemptTimeout;
       try {
-        manifest = await _yt.videos.streams.getManifest(videoId);
-        appLog('$videoId manifest retry ok (${sw.elapsedMilliseconds} ms)');
-      } catch (e) {
+        final found = await yt.videos.streams
+            .getManifest(
+              videoId,
+              ytClients: [client],
+              requireWatchPage: false,
+            )
+            .timeout(timeout);
+        if (found.muxed.isNotEmpty ||
+            found.videoOnly.isNotEmpty ||
+            found.audioOnly.isNotEmpty) {
+          manifest = found;
+          usedClient = label;
+          appLog(
+            '$videoId attempt ${attempt + 1} ($label) ok '
+            '(${sw.elapsedMilliseconds} ms)',
+          );
+          break;
+        }
         appLog(
-          '$videoId manifest retry failed '
-          '(${sw.elapsedMilliseconds} ms) '
-          '${e.runtimeType}: ${_firstLine(e)}',
+          '$videoId attempt ${attempt + 1} ($label) returned no streams '
+          '(${sw.elapsedMilliseconds} ms)',
         );
+      } catch (e) {
+        lastError = e;
+        appLog(
+          '$videoId attempt ${attempt + 1} ($label) failed '
+          '(${sw.elapsedMilliseconds} ms) '
+          '${e.runtimeType}: ${_errorSummary(e)}',
+        );
+      } finally {
+        // Close the attempt's client so the next attempt opens a fresh
+        // connection (YouTube bot-checks stick to a keep-alive connection).
+        yt.close();
       }
+      attempt++;
+      if (attempt >= _maxAttempts || !DateTime.now().isBefore(deadline)) {
+        break;
+      }
+      await Future<void>.delayed(_retryDelay);
     }
-    if (manifest == null ||
-        (manifest.muxed.isEmpty && manifest.videoOnly.isEmpty)) {
+    if (manifest == null) {
       _failedAt[videoId] = DateTime.now();
-      appLog('$videoId no playable streams (${sw.elapsedMilliseconds} ms)');
+      final last = lastError;
+      final lastText = last == null
+          ? ''
+          : ' — last error: ${last.runtimeType}: ${_errorSummary(last)}';
+      appLog(
+        '$videoId no playable streams '
+        '(${sw.elapsedMilliseconds} ms)$lastText',
+      );
       return YouTubeStreams.empty;
     }
 
@@ -199,7 +246,7 @@ class YoutubeStream {
     _cachedAt[videoId] = DateTime.now();
     _failedAt.remove(videoId);
     appLog(
-      '$videoId streams in ${sw.elapsedMilliseconds} ms: '
+      '$videoId streams in ${sw.elapsedMilliseconds} ms ($usedClient): '
       'muxed=${_describe(muxed)} | video=${_describe(videoOnly)} | '
       'audio=${_describe(audioOnly)}',
     );
