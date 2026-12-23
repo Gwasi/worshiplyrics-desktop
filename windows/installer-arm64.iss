@@ -6,14 +6,14 @@
 
 [Setup]
 AppName=WorshipLyrics
-AppVersion=1.0.5
+AppVersion=1.0.3
 AppPublisher=WorshipLyrics.me
 AppPublisherURL=https://worshiplyrics.me
 DefaultDirName={autopf}\WorshipLyrics
 DefaultGroupName=WorshipLyrics
 UninstallDisplayIcon={app}\WorshipLyrics.exe
 OutputDir=..\dist
-OutputBaseFilename=WorshipLyrics-1.0.5-windows-arm64-setup
+OutputBaseFilename=WorshipLyrics-1.0.3-windows-arm64-setup
 Compression=lzma2
 SolidCompression=yes
 ; Native ARM64 build: install only on ARM64 Windows, in 64-bit install mode.

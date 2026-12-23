@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../data/local_db.dart';
+import '../data/sync_service.dart';
 import '../models/canvas.dart';
 import '../models/content_models.dart';
 import '../services/app_log.dart';
@@ -74,6 +75,7 @@ Lyric canvasToLyric(Canvas canvas) {
 class SlideshowController extends ChangeNotifier {
   SlideshowController() {
     _loadCustomData();
+    SyncService.instance.status.addListener(_onSyncStatusChanged);
   }
 
   final _client = Supabase.instance.client;
@@ -81,6 +83,30 @@ class SlideshowController extends ChangeNotifier {
 
   String? _userId;
   List<SlideshowQueueItem> _queueRows = [];
+
+  /// Whether the account queue should be reloaded after the next sync.
+  bool _reloadAfterSync = false;
+
+  /// Monotonic load token so overlapping loadQueue() calls cannot apply an
+  /// older (pre-sync) result over a newer one.
+  int _loadSeq = 0;
+
+  /// The slideshow queue lives in the user's Supabase account and SyncService
+  /// pulls it into LocalDb during bootstrap. Reload once that sync ends so a
+  /// fresh install / first sign-in shows the account queue instead of the
+  /// initially empty local cache.
+  void _onSyncStatusChanged() {
+    if (SyncService.instance.status.value != SyncStatus.synced) return;
+    if (_userId == null || !_reloadAfterSync) return;
+    _reloadAfterSync = false;
+    loadQueue();
+  }
+
+  @override
+  void dispose() {
+    SyncService.instance.status.removeListener(_onSyncStatusChanged);
+    super.dispose();
+  }
   final Map<String, PresentationEntry> _resolved = {};
   List<PresentationEntry>? _directQueue; // "play now" transient queue
 
@@ -125,12 +151,25 @@ class SlideshowController extends ChangeNotifier {
 
   Future<void> bindUser(String? userId) async {
     if (_userId == userId) return;
+    final hadUser = _userId != null;
     _userId = userId;
     if (userId == null) {
+      _reloadAfterSync = false;
+      _loadSeq++;
+      isLoading = false;
       _queueRows = [];
       _resolved.clear();
       notifyListeners();
       return;
+    }
+    // Queue rows live in the user's Supabase account and SyncService pulls
+    // them into LocalDb during bootstrap. Reload when that sync ends so a
+    // fresh install / first sign-in shows the account queue.
+    _reloadAfterSync = true;
+    if (hadUser) {
+      // Switching accounts: don't show the previous user's queue while loading.
+      _queueRows = [];
+      _resolved.clear();
     }
     await loadQueue();
   }
@@ -138,29 +177,41 @@ class SlideshowController extends ChangeNotifier {
   Future<void> loadQueue() async {
     final userId = _userId;
     if (userId == null) return;
+    final seq = ++_loadSeq;
     isLoading = true;
     notifyListeners();
+    List<SlideshowQueueItem> rows;
+    final resolved = <String, PresentationEntry>{};
     try {
-      _queueRows = await _service.fetchQueue(userId);
-      _resolved.clear();
+      rows = await _service.fetchQueue(userId);
       // Resolve each queue item's content. One unreadable item must not
       // abort the whole load — that used to freeze the sidebar (every
       // later add/remove reload threw before notifying listeners).
-      for (final row in _queueRows) {
+      for (final row in rows) {
         try {
           final entry = await _resolveRow(row);
-          if (entry != null) _resolved[row.id] = entry;
+          if (entry != null) resolved[row.id] = entry;
         } catch (e) {
           appLog('queue: resolve ${row.itemType} ${row.id} failed: $e');
         }
       }
     } catch (e) {
       appLog('queue: load failed: $e');
-    } finally {
-      isLoading = false;
-      _clampToQueue();
-      notifyListeners();
+      if (seq == _loadSeq && _userId == userId) {
+        isLoading = false;
+        _clampToQueue();
+        notifyListeners();
+      }
+      return;
     }
+    // Ignore stale loads: a newer load (or sign-out) happened meanwhile.
+    if (seq != _loadSeq || _userId != userId) return;
+    _queueRows = rows;
+    _resolved.clear();
+    _resolved.addAll(resolved);
+    isLoading = false;
+    _clampToQueue();
+    notifyListeners();
   }
 
   Future<PresentationEntry?> _resolveRow(SlideshowQueueItem row) async {
