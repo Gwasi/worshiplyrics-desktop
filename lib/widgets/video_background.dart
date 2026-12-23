@@ -11,6 +11,8 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 
 import '../services/app_log.dart';
+import '../services/mpv_setup.dart';
+import '../services/mpv_stream_proxy.dart';
 import '../services/youtube_stream.dart';
 import '../services/image_cache.dart';
 
@@ -57,6 +59,10 @@ class _VideoBackgroundState extends State<VideoBackground> {
   String? _resolved;
   bool _failed = false;
 
+  /// Incremented when the URL changes or the widget is disposed so a slow
+  /// async resolve/open from a previous URL cannot clobber the current one.
+  int _generation = 0;
+
   String? get _youtubeId =>
       VideoBackground._youtube.firstMatch(widget.url)?.group(1);
 
@@ -70,6 +76,7 @@ class _VideoBackgroundState extends State<VideoBackground> {
   void didUpdateWidget(covariant VideoBackground oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.url != widget.url) {
+      _generation++;
       _mp?.dispose();
       _mp = null;
       _mpVideo = null;
@@ -84,6 +91,7 @@ class _VideoBackgroundState extends State<VideoBackground> {
   /// Video-file backgrounds play natively; YouTube is handled by the webview
   /// layer in [build] and needs no resolution here.
   Future<void> _resolve() async {
+    final gen = _generation;
     final ytId = _youtubeId;
     debugLog('resolve "${widget.url}" ytId=$ytId os=${Platform.operatingSystem} '
         '${Platform.operatingSystemVersion}');
@@ -96,6 +104,7 @@ class _VideoBackgroundState extends State<VideoBackground> {
       // first (muted background, higher resolution, no audio device), muxed
       // as the fallback.
       final streams = await YoutubeStream.resolve(ytId);
+      if (!mounted || gen != _generation) return;
       final url = streams.videoOnly ?? streams.muxed;
       debugLog('background stream: ${_describe(url)} '
           '(muxed=${streams.muxed != null} '
@@ -105,29 +114,40 @@ class _VideoBackgroundState extends State<VideoBackground> {
         if (mounted) setState(() => _failed = true);
         return;
       }
-      await _playWithMediaKit(url);
+      final localUrl = await MpvStreamProxy.instance.localUrl(url);
+      if (!mounted || gen != _generation) return;
+      await _playWithMediaKit(localUrl, generation: gen);
       return;
     }
     final url = widget.url.trim();
     if (VideoBackground._videoFile.hasMatch(url)) {
       if (Platform.isWindows || Platform.isLinux) {
-        await _playWithMediaKit(Uri.parse(url));
+        await _playWithMediaKit(Uri.parse(url), generation: gen);
         return;
       }
-      if (!mounted) return;
+      if (!mounted || gen != _generation) return;
       setState(() => _resolved = url);
       final controller = VideoPlayerController.networkUrl(Uri.parse(url));
       _controller = controller;
       try {
         await controller.initialize();
+        if (!mounted || gen != _generation) {
+          if (_controller == controller) {
+            _controller = null;
+            await controller.dispose();
+          }
+          return;
+        }
         await controller.setLooping(widget.loop);
         if (widget.muted) await controller.setVolume(0);
         await controller.play();
         debugLog('file video playing ${controller.value.size}');
         if (mounted) setState(() {});
       } catch (e) {
-        debugLog('file video playback failed: $e');
-        if (mounted) setState(() => _failed = true);
+        if (gen == _generation) {
+          debugLog('file video playback failed: $e');
+          if (mounted) setState(() => _failed = true);
+        }
       }
       return;
     }
@@ -140,7 +160,8 @@ class _VideoBackgroundState extends State<VideoBackground> {
       : '${url.host} (${url.toString().length} chars)';
 
   Future<void> _playWithMediaKit(Uri url,
-      {bool hardwareAcceleration = true}) async {
+      {bool hardwareAcceleration = true, int? generation}) async {
+    final gen = generation ?? _generation;
     Player? p;
     try {
       p = Player();
@@ -150,15 +171,18 @@ class _VideoBackgroundState extends State<VideoBackground> {
         configuration: VideoControllerConfiguration(
             enableHardwareAcceleration: hardwareAcceleration),
       );
+      await configureMpvTls(p);
       p.stream.error.listen((e) => debugLog('mpv error: $e'));
+      var openFailed = false;
       p.stream.log.listen((e) {
         if (e.level == 'error' || e.level == 'warn' || e.level == 'fatal') {
           debugLog('mpv ${e.level}: ${e.prefix}: ${e.text}');
+          if (e.text.contains('Failed to open')) openFailed = true;
         }
       });
       if (widget.muted) await p.setVolume(0);
       if (widget.loop) await p.setPlaylistMode(PlaylistMode.loop);
-      debugLog('mpv opening (hw=$hardwareAcceleration)');
+      debugLog('mpv opening (hw=$hardwareAcceleration) url=$url');
       // Bound the open: a stalled stream would otherwise leave the
       // background on a blank layer forever instead of the fallback.
       await p
@@ -166,38 +190,71 @@ class _VideoBackgroundState extends State<VideoBackground> {
           .timeout(_openTimeout);
       debugLog('mpv open returned: playing=${p.state.playing} '
           'buffering=${p.state.buffering}');
-      if (!mounted) {
-        await p.dispose();
-        _mp = null;
-        _mpVideo = null;
+      if (!mounted || gen != _generation || _mp != p) {
+        if (_mp == p) {
+          _mp = null;
+          _mpVideo = null;
+          await p.dispose();
+        }
         return;
       }
       setState(() {});
       // Hardware decoding can fail on some Windows GPUs/VMs: the clock runs
-      // but video params stay empty, so the layer renders black. Detect that
-      // and retry in software before falling back to the thumbnail.
-      await Future<void>.delayed(const Duration(seconds: 3));
-      if (!mounted || _mp != p) return;
-      final w = p.state.videoParams.w ?? 0;
-      final h = p.state.videoParams.h ?? 0;
-      debugLog('mpv videoParams=${w}x$h pixfmt=${p.state.videoParams.pixelformat}');
-      if (w == 0 && hardwareAcceleration) {
-        debugLog('no video decoded with hardware acceleration — retrying software');
-        _mp = null;
-        _mpVideo = null;
-        await p.dispose();
-        await _playWithMediaKit(url, hardwareAcceleration: false);
-        return;
+      // but video params stay empty, so the layer renders black. Poll for
+      // the first decoded frame (a slow VM/network may legitimately take a
+      // while) and retry in software before falling back to the thumbnail.
+      var w = p.state.videoParams.w ?? 0;
+      var h = p.state.videoParams.h ?? 0;
+      final sw = Stopwatch()..start();
+      const maxWait = Duration(seconds: 10);
+      while ((w == 0 || h == 0) && sw.elapsed < maxWait && !openFailed) {
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        if (!mounted || gen != _generation || _mp != p) return;
+        w = p.state.videoParams.w ?? 0;
+        h = p.state.videoParams.h ?? 0;
       }
+      debugLog('mpv videoParams=${w}x$h '
+          'pixfmt=${p.state.videoParams.pixelformat} '
+          'after ${sw.elapsedMilliseconds} ms');
       if (w == 0) {
+        if (openFailed) {
+          debugLog('mpv failed to open stream — showing fallback');
+          if (_mp == p) {
+            _mp = null;
+            _mpVideo = null;
+          }
+          await p.dispose();
+          if (mounted && gen == _generation) setState(() => _failed = true);
+          return;
+        }
+        if (hardwareAcceleration) {
+          debugLog('no video decoded with hardware acceleration — retrying software');
+          if (_mp == p) {
+            _mp = null;
+            _mpVideo = null;
+          }
+          await p.dispose();
+          if (!mounted || gen != _generation) return;
+          await _playWithMediaKit(url,
+              hardwareAcceleration: false, generation: gen);
+          return;
+        }
         debugLog('no video decoded in software either — showing fallback');
-        if (mounted) setState(() => _failed = true);
+        if (_mp == p) {
+          _mp = null;
+          _mpVideo = null;
+        }
+        await p.dispose();
+        if (mounted && gen == _generation) setState(() => _failed = true);
       }
     } catch (e, st) {
+      if (gen != _generation) return; // stale attempt after slide switch
       debugLog('media_kit background failed: $e\n$st');
-      _mp?.dispose();
-      _mp = null;
-      _mpVideo = null;
+      await p?.dispose();
+      if (_mp == p) {
+        _mp = null;
+        _mpVideo = null;
+      }
       if (mounted) setState(() => _failed = true);
     }
   }
@@ -207,8 +264,12 @@ class _VideoBackgroundState extends State<VideoBackground> {
 
   @override
   void dispose() {
+    _generation++;
     _mp?.dispose();
+    _mp = null;
+    _mpVideo = null;
     _controller?.dispose();
+    _controller = null;
     super.dispose();
   }
 

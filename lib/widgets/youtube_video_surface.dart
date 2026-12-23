@@ -10,6 +10,8 @@ import 'package:video_player/video_player.dart' as vp;
 
 import '../services/app_log.dart';
 import '../services/audience_session.dart';
+import '../services/mpv_setup.dart';
+import '../services/mpv_stream_proxy.dart';
 import '../services/youtube_stream.dart';
 import 'youtube_embed_player.dart';
 import '../services/image_cache.dart';
@@ -449,10 +451,13 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
   }
 
   Future<void> _initMpv(Uri url) async {
+    final localUrl = await MpvStreamProxy.instance.localUrl(url);
+    if (!mounted) return;
     final player = Player();
     final video = VideoController(player);
     _mp = player;
     _mpVideo = video;
+    await configureMpvTls(player);
     if (YouTubeVideoSurface.mutePlayback) {
       unawaited(player.setVolume(0));
     }
@@ -482,7 +487,7 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
       // Bound the open: a stalled stream would otherwise leave the surface
       // on its loading spinner forever (the clock never starts).
       await player
-          .open(Media(url.toString()), play: widget.autoplay)
+          .open(Media(localUrl.toString()), play: widget.autoplay)
           .timeout(_openTimeout);
       if (!mounted) return;
       setState(() => _loading = false);

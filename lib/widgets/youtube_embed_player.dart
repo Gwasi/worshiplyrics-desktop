@@ -11,6 +11,8 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../services/app_log.dart';
+import '../services/mpv_setup.dart';
+import '../services/mpv_stream_proxy.dart';
 import '../services/youtube_stream.dart';
 
 /// Live state reported by the embedded YouTube IFrame player.
@@ -167,11 +169,16 @@ class _YouTubeEmbedPlayerState extends State<YouTubeEmbedPlayer> {
   Future<void> _tryNative() async {
     final url = await YoutubeStream.muxedStream(widget.videoId);
     if (url == null || !mounted) return;
+    final localUrl = await MpvStreamProxy.instance.localUrl(url);
+    if (!mounted) return;
     try {
       final p = Player();
       _mp = p;
       _mpVideo = VideoController(p);
-      await p.open(Media(url.toString()), play: true).timeout(_openTimeout);
+      await configureMpvTls(p);
+      await p
+          .open(Media(localUrl.toString()), play: true)
+          .timeout(_openTimeout);
       if (mounted) setState(() {});
     } catch (_) {
       _mp?.dispose();

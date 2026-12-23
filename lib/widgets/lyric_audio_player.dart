@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:video_player/video_player.dart';
 
+import '../services/mpv_setup.dart';
+import '../services/mpv_stream_proxy.dart';
 import '../services/youtube_stream.dart';
 
 /// Inline YouTube AUDIO player for the lyric view — native port of the web
@@ -178,8 +180,12 @@ class _LyricAudioPlayerState extends State<LyricAudioPlayer>
     try {
       final url = await YoutubeStream.audioStream(id);
       if (url == null) throw Exception('no audio stream');
+      if (!mounted) return;
+      final localUrl = await MpvStreamProxy.instance.localUrl(url);
+      if (!mounted) return;
       final p = Player();
       _mp = p;
+      await configureMpvTls(p);
       p.stream.position.listen((d) {
         if (mounted) setState(() => _position = d);
       });
@@ -195,7 +201,7 @@ class _LyricAudioPlayerState extends State<LyricAudioPlayer>
           _spin.stop();
         }
       });
-      await p.open(Media(url.toString()), play: true).timeout(_openTimeout);
+      await p.open(Media(localUrl.toString()), play: true).timeout(_openTimeout);
       if (!mounted) {
         p.dispose();
         _mp = null;

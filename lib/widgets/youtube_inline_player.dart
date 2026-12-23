@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:video_player/video_player.dart';
+import '../services/mpv_setup.dart';
+import '../services/mpv_stream_proxy.dart';
 import '../services/youtube_stream.dart';
 import 'youtube_embed_player.dart';
 import 'package:cached_network_image/cached_network_image.dart';
@@ -146,9 +148,13 @@ class _YouTubeInlinePlayerState extends State<YouTubeInlinePlayer> {
         }
         return;
       }
+      if (!mounted) return;
+      final localUrl = await MpvStreamProxy.instance.localUrl(url);
+      if (!mounted) return;
       final p = Player();
       _mp = p;
       _mpVideo = VideoController(p);
+      await configureMpvTls(p);
       p.stream.playing.listen((v) {
         if (mounted) setState(() => _mpPlaying = v);
       });
@@ -158,7 +164,7 @@ class _YouTubeInlinePlayerState extends State<YouTubeInlinePlayer> {
       p.stream.duration.listen((d) {
         if (mounted) setState(() => _mpDuration = d);
       });
-      await p.open(Media(url.toString()), play: true).timeout(_openTimeout);
+      await p.open(Media(localUrl.toString()), play: true).timeout(_openTimeout);
       if (!mounted) {
         p.dispose();
         _mp = null;
