@@ -1,7 +1,11 @@
+import 'dart:async';
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/theme.dart';
+import '../../services/app_log.dart';
 import '../../services/content_services.dart';
 import '../../state/slideshow_controller.dart';
 import '../../widgets/youtube_video_surface.dart';
@@ -34,13 +38,14 @@ class _AudienceAppState extends State<AudienceApp> {
   @override
   void initState() {
     super.initState();
-    // The presenter preview already produces the sound on this Mac; the
+    appLog('audience: app ready (os=${Platform.operatingSystem})');
+    // The presenter preview already produces the sound on this window; the
     // audience copy plays muted to avoid echo/double audio.
     YouTubeVideoSurface.mutePlayback = true;
     _channel.setMethodCallHandler(_onMessage);
     // Tell the native side we're up; it replays the last state push.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _channel.invokeMethod<bool>('ready').catchError((_) => false);
+      unawaited(_channel.invokeMethod<bool>('ready').catchError((_) => false));
     });
   }
 
@@ -74,32 +79,38 @@ class _AudienceAppState extends State<AudienceApp> {
     final kind = args['kind'] as String? ?? 'lyric';
     final customText = args['customText'] as String?;
     final backgroundImage = args['backgroundImage'] as String?;
+    appLog('audience: state kind=$kind id=$id slide=$slideIndex');
 
     PresentationEntry? entry;
-    if (kind == 'canvas') {
-      final canvas = await CanvasesService().byId(id);
-      if (canvas != null) {
-        entry = PresentationEntry(
-          queueItemId: id,
-          lyric: canvasToLyric(canvas),
-          canvas: canvas,
-          customText: customText,
-          backgroundImage: backgroundImage,
-        );
+    try {
+      if (kind == 'canvas') {
+        final canvas = await CanvasesService().byId(id);
+        if (canvas != null) {
+          entry = PresentationEntry(
+            queueItemId: id,
+            lyric: canvasToLyric(canvas),
+            canvas: canvas,
+            customText: customText,
+            backgroundImage: backgroundImage,
+          );
+        }
+      } else {
+        final lyric = await LyricsService().byId(id);
+        if (lyric != null) {
+          entry = PresentationEntry(
+            queueItemId: id,
+            lyric: lyric,
+            customText: customText,
+            backgroundImage: backgroundImage,
+          );
+        }
       }
-    } else {
-      final lyric = await LyricsService().byId(id);
-      if (lyric != null) {
-        entry = PresentationEntry(
-          queueItemId: id,
-          lyric: lyric,
-          customText: customText,
-          backgroundImage: backgroundImage,
-        );
-      }
+    } catch (e) {
+      appLog('audience: resolve $id failed: $e');
     }
 
     if (!mounted) return;
+    if (entry == null) appLog('audience: content $id not available');
     setState(() {
       _themeMode = mode;
       _entry = entry;

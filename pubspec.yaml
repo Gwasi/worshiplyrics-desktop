@@ -42,6 +42,11 @@ dependency_overrides:
   # libmpv + ANGLE binaries for windows-arm64 (upstream pub release is x64-only).
   media_kit_libs_windows_video:
     path: third_party/media_kit_libs_windows_video
+  # Local copy of media_kit_video 2.0.1 whose Windows plugin supports more
+  # than one engine/window per process (the audience window on external
+  # displays). See third_party/media_kit_video/README.worshiplyrics.md.
+  media_kit_video:
+    path: third_party/media_kit_video
 
 flutter:
   uses-material-design: true

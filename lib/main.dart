@@ -61,6 +61,7 @@ Future<void> main() async {
 @pragma('vm:entry-point')
 Future<void> audienceMain() async {
   WidgetsFlutterBinding.ensureInitialized();
+  appLog('audience: entry start (os=${Platform.operatingSystem})');
   initDesktopPlatformMedia();
   await installBundledRootCertificates();
   await Supabase.initialize(
@@ -68,5 +69,6 @@ Future<void> audienceMain() async {
     anonKey: SupabaseConfig.publishableKey,
   );
   await LocalDb.instance.init();
+  appLog('audience: init complete');
   runApp(const AudienceApp());
 }

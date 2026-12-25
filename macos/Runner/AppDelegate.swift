@@ -18,6 +18,9 @@ class AppDelegate: FlutterAppDelegate {
   private var audienceStateChannel: FlutterMethodChannel?
   private var audienceReady = false
   private var lastSync: [String: Any]?
+  // Video transport commands (play/pause/seek) issued before the audience
+  // Dart side is ready — flushed once it reports ready.
+  private var pendingVideo: [[String: Any]] = []
 
   /// The main app window (set by MainFlutterWindow at launch), used by the
   /// small-auth-window resize channel.
@@ -36,10 +39,12 @@ class AppDelegate: FlutterAppDelegate {
     channel.setMethodCallHandler { call, result in
       switch call.method {
       case "open":
-        self.openAudience()
-        result(true)
+        result(self.openAudience())
       case "sync":
         self.syncAudience(call.arguments)
+        result(true)
+      case "video":
+        self.forwardVideo(call.arguments)
         result(true)
       case "close":
         self.closeAudience()
@@ -82,10 +87,10 @@ class AppDelegate: FlutterAppDelegate {
     }
   }
 
-  private func openAudience() {
+  private func openAudience() -> Bool {
     guard audienceWindow == nil else {
       NSLog("[audience] open ignored — window already exists")
-      return
+      return true
     }
     NSLog("[audience] open: creating engine")
 
@@ -98,6 +103,7 @@ class AppDelegate: FlutterAppDelegate {
         NSLog("[audience] dart side ready")
         self?.audienceReady = true
         self?.replayLastSync()
+        self?.flushPendingVideo()
         result(true)
       } else {
         result(FlutterMethodNotImplemented)
@@ -107,7 +113,7 @@ class AppDelegate: FlutterAppDelegate {
     guard engine.run(withEntrypoint: "audienceMain") else {
       NSLog("[audience] ERROR: engine failed to start audienceMain")
       engine.shutDownEngine()
-      return
+      return false
     }
 
     let vc = FlutterViewController(engine: engine, nibName: nil, bundle: nil)
@@ -155,6 +161,7 @@ class AppDelegate: FlutterAppDelegate {
     audienceStateChannel = stateChannel
     audienceReady = false
     lastSync = nil
+    pendingVideo.removeAll()
 
     window.makeKeyAndOrderFront(nil)
     // Enter fullscreen on the NEXT runloop turn, once the window is fully
@@ -167,6 +174,7 @@ class AppDelegate: FlutterAppDelegate {
         window.toggleFullScreen(nil)
       }
     }
+    return true
   }
 
   private func syncAudience(_ arguments: Any?) {
@@ -180,6 +188,26 @@ class AppDelegate: FlutterAppDelegate {
     audienceStateChannel?.invokeMethod("state", arguments: map)
   }
 
+  /// Mirror a presenter-side video transport action (play/pause/seek) onto
+  /// the audience window's player.
+  private func forwardVideo(_ arguments: Any?) {
+    guard let map = arguments as? [String: Any] else { return }
+    guard audienceReady, let channel = audienceStateChannel else {
+      pendingVideo.append(map)
+      return
+    }
+    channel.invokeMethod("videoControl", arguments: map)
+  }
+
+  private func flushPendingVideo() {
+    guard audienceReady, let channel = audienceStateChannel else { return }
+    let queued = pendingVideo
+    pendingVideo.removeAll()
+    for map in queued {
+      channel.invokeMethod("videoControl", arguments: map)
+    }
+  }
+
   private func closeAudience() {
     NSLog("[audience] close")
     audienceWindow?.close()
@@ -189,6 +217,7 @@ class AppDelegate: FlutterAppDelegate {
     audienceStateChannel = nil
     audienceReady = false
     lastSync = nil
+    pendingVideo.removeAll()
   }
 
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 
 import '../state/slideshow_controller.dart';
+import 'app_log.dart';
 
 /// Drives the audience (external display) window — the second half of the
 /// PowerPoint-style presentation setup:
@@ -8,8 +9,8 @@ import '../state/slideshow_controller.dart';
 ///  - the main window stays put and shows [PresenterView] (mini slide +
 ///    controls) on the primary display;
 ///  - the audience window (a second FlutterEngine, created natively by
-///    AppDelegate.swift) goes fullscreen on the external display and
-///    renders the actual slides.
+///    AppDelegate.swift on macOS and audience_window.cpp on Windows) goes
+///    fullscreen on the external display and renders the actual slides.
 ///
 /// Every SlideshowController change is pushed to the audience engine as a
 /// small state message; the audience resolves content from the same local
@@ -31,8 +32,8 @@ class AudienceSession {
   /// [themeModeOf] is consulted on every push so the audience theme follows
   /// the operator's current light/dark setting. Re-entrant safe: calling
   /// start while a session is active just re-syncs (no double windows).
-  /// Returns false when the platform has no audience-window channel
-  /// (Windows/Linux) — callers should fall back to in-app fullscreen.
+  /// Returns false when the platform cannot open an audience window (channel
+  /// missing, Linux) — callers should fall back to in-app fullscreen.
   static Future<bool> start(
     SlideshowController controller, {
     required String Function() themeModeOf,
@@ -47,15 +48,22 @@ class AudienceSession {
     _bound = controller;
     controller.addListener(_onChanged);
     _active = true;
+    var opened = false;
     try {
-      await _channel.invokeMethod<bool>('open');
-    } catch (_) {
-      // Channel missing (non-macOS) — stay a single-window app.
+      opened = await _channel.invokeMethod<bool>('open') ?? false;
+    } catch (e) {
+      // Channel missing (unsupported platform) — stay a single-window app.
+      appLog('audience: open unsupported ($e)');
+      opened = false;
+    }
+    if (!opened) {
       _active = false;
       _bound = null;
+      _themeModeOf = null;
       controller.removeListener(_onChanged);
       return false;
     }
+    appLog('audience: open ok');
     _push();
     return true;
   }
@@ -102,6 +110,7 @@ class AudienceSession {
     _themeModeOf = null;
     if (!_active) return;
     _active = false;
+    appLog('audience: close');
     try {
       await _channel.invokeMethod<bool>('close');
     } catch (_) {}

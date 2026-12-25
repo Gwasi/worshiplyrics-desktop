@@ -1,0 +1,31 @@
+# media_kit_video (WorshipLyrics local patch)
+
+Vendored copy of `media_kit_video` 2.0.1 (MIT, see `LICENSE`), used through
+`dependency_overrides` in the app's `pubspec.yaml`.
+
+## Why
+
+The app opens a second Flutter engine/window for the audience (external
+display) presentation. Upstream's Windows plugin keeps a single static
+`MediaKitVideoPlugin* instance_` and subclasses one window procedure through
+`GetAncestor(..., GA_ROOT)`:
+
+- when the second engine registers the plugin, `instance_` points at the
+  audience plugin, so main-thread video resize tasks posted to the presenter
+  window stop being processed for the presenter engine;
+- when the audience window closes, its plugin restores the audience window's
+  procedure and clears `instance_`, leaving the presenter window's subclassed
+  procedure with no instance (it falls through to `DefWindowProc`, breaking
+  window messages and shutdown).
+
+## Patch
+
+`windows/media_kit_video_plugin.{h,cc}`:
+
+- removed the static `instance_` member;
+- subclasses each engine's own Flutter view window
+  (`registrar->GetView()->GetNativeWindow()`) and tracks plugin instances in a
+  per-HWND map (platform thread only) so every engine keeps its own task queue
+  and restores only its own window procedure.
+
+Everything else is unchanged from the published 2.0.1 package.
