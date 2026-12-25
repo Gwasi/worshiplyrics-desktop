@@ -31,6 +31,18 @@ jobs:
             Expand-Archive -Path $zip -DestinationPath $rel -Force
           }
 
+      - name: Bundle yt-dlp (YouTube extraction fallback)
+        shell: pwsh
+        run: |
+          $rel = "build\windows\x64\runner\Release"
+          $exe = Join-Path $rel 'yt-dlp.exe'
+          $url = 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp.exe'
+          $sha = '4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6'
+          Invoke-WebRequest -Uri $url -OutFile $exe
+          $got = (Get-FileHash -Algorithm SHA256 -Path $exe).Hash.ToLowerInvariant()
+          if ($got -ne $sha) { throw "yt-dlp.exe SHA-256 mismatch: $got" }
+          Write-Host "yt-dlp.exe ready ($((Get-Item $exe).Length) bytes)"
+
       - name: Install Inno Setup
         run: choco install innosetup -y --no-progress
 
@@ -70,6 +82,18 @@ jobs:
 
       - run: flutter build windows --release
 
+      - name: Bundle yt-dlp (ARM64 YouTube extraction fallback)
+        shell: pwsh
+        run: |
+          $rel = "build\windows\arm64\runner\Release"
+          $exe = Join-Path $rel 'yt-dlp.exe'
+          $url = 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_arm64.exe'
+          $sha = '3d672ebda85418e572033f6239c9f93f1c93b0db4f85460a84e62333e3e2a229'
+          Invoke-WebRequest -Uri $url -OutFile $exe
+          $got = (Get-FileHash -Algorithm SHA256 -Path $exe).Hash.ToLowerInvariant()
+          if ($got -ne $sha) { throw "yt-dlp.exe SHA-256 mismatch: $got" }
+          Write-Host "yt-dlp.exe (ARM64) ready ($((Get-Item $exe).Length) bytes)"
+
       - name: Verify ARM64 binaries
         shell: pwsh
         run: |
@@ -86,14 +110,16 @@ jobs:
               $stream.Dispose()
             }
           }
-          # exe + Flutter engine + libmpv + ANGLE + sqlite3 must all be ARM64.
+          # exe + Flutter engine + libmpv + ANGLE + sqlite3 + yt-dlp must all
+          # be ARM64.
           $files = @(
             'WorshipLyrics.exe',
             'flutter_windows.dll',
             'libmpv-2.dll',
             'libEGL.dll',
             'libGLESv2.dll',
-            'sqlite3.dll'
+            'sqlite3.dll',
+            'yt-dlp.exe'
           )
           foreach ($name in $files) {
             $path = Join-Path $rel $name

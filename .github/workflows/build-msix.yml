@@ -50,6 +50,18 @@ jobs:
             Expand-Archive -Path $zip -DestinationPath $rel -Force
           }
 
+      - name: Bundle yt-dlp (YouTube extraction fallback)
+        shell: pwsh
+        run: |
+          $rel = "build\windows\x64\runner\Release"
+          $exe = Join-Path $rel 'yt-dlp.exe'
+          $url = 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp.exe'
+          $sha = '4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6'
+          Invoke-WebRequest -Uri $url -OutFile $exe
+          $got = (Get-FileHash -Algorithm SHA256 -Path $exe).Hash.ToLowerInvariant()
+          if ($got -ne $sha) { throw "yt-dlp.exe SHA-256 mismatch: $got" }
+          Write-Host "yt-dlp.exe ready ($((Get-Item $exe).Length) bytes)"
+
       # --store + --sign-msix false: the Microsoft Store re-signs certified
       # packages with its own certificate, so no code-signing cert is needed.
       # The publisher / identity values must match Partner Center exactly.
