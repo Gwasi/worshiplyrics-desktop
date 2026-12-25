@@ -156,6 +156,11 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
   Player? _mp;
   VideoController? _mpVideo;
 
+  /// Incremented whenever the mpv player is torn down or replaced so a slow
+  /// open / software-decode retry from a previous attempt cannot clobber the
+  /// current one.
+  int _mpGeneration = 0;
+
   bool _loading = true;
   bool _error = false;
   // macOS only: the native extraction/decoder failed, so the video plays in
@@ -304,6 +309,7 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
   }
 
   void _teardown() {
+    _mpGeneration++;
     _vc?.removeListener(_onVideoPlayerChanged);
     _vc?.dispose();
     _vc = null;
@@ -453,43 +459,128 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
   Future<void> _initMpv(Uri url) async {
     final localUrl = await MpvStreamProxy.instance.localUrl(url);
     if (!mounted) return;
-    final player = Player();
-    final video = VideoController(player);
-    _mp = player;
-    _mpVideo = video;
-    await configureMpvTls(player);
-    if (YouTubeVideoSurface.mutePlayback) {
-      unawaited(player.setVolume(0));
-    }
-    player.stream.playing.listen((playing) {
-      if (!mounted) return;
-      final wasPlaying = _playing;
-      setState(() => _playing = playing);
-      if (playing != wasPlaying) {
-        _forwardVideo(playing ? 'play' : 'pause');
-      }
-      _schedulePublish();
-      if (playing) _scheduleHide();
-    });
-    player.stream.position.listen((position) {
-      if (mounted) setState(() => _position = position);
-      _schedulePublish();
-    });
-    player.stream.duration.listen((duration) {
-      if (mounted) setState(() => _duration = duration);
-      _schedulePublish();
-    });
-    player.stream.error.listen((e) {
-      appLog('element ${widget.videoId}: mpv error: $e');
-      if (mounted) _failNative('mpv error');
-    });
+    final gen = ++_mpGeneration;
+    await _openMpv(localUrl, gen, hardwareAcceleration: true);
+  }
+
+  /// Opens [localUrl] in mpv and waits for the first decoded frame.
+  ///
+  /// Hardware decoding/rendering can fail on some Windows GPUs and VMs (the
+  /// clock runs but video params stay empty, so the surface renders black
+  /// — the same issue [VideoBackground] handles). When that happens retry
+  /// in software before giving up. mpv error logs are diagnostics here, not
+  /// fatal: media_kit mirrors mpv's `vd`/`ad`/`ffmpeg` error lines onto
+  /// `stream.error`, which used to kill a playable video outright.
+  Future<void> _openMpv(
+    Uri localUrl,
+    int gen, {
+    required bool hardwareAcceleration,
+  }) async {
+    if (!mounted || gen != _mpGeneration) return;
+    Player? player;
     try {
+      final p = Player();
+      player = p;
+      final video = VideoController(
+        p,
+        configuration: VideoControllerConfiguration(
+          enableHardwareAcceleration: hardwareAcceleration,
+        ),
+      );
+      _mp = p;
+      _mpVideo = video;
+      await configureMpvTls(p);
+      if (YouTubeVideoSurface.mutePlayback) {
+        unawaited(p.setVolume(0));
+      }
+      var openFailed = false;
+      p.stream.playing.listen((playing) {
+        if (!mounted || gen != _mpGeneration || _mp != p) return;
+        final wasPlaying = _playing;
+        setState(() => _playing = playing);
+        if (playing != wasPlaying) {
+          _forwardVideo(playing ? 'play' : 'pause');
+        }
+        _schedulePublish();
+        if (playing) _scheduleHide();
+      });
+      p.stream.position.listen((position) {
+        if (!mounted || gen != _mpGeneration || _mp != p) return;
+        setState(() => _position = position);
+        _schedulePublish();
+      });
+      p.stream.duration.listen((duration) {
+        if (!mounted || gen != _mpGeneration || _mp != p) return;
+        setState(() => _duration = duration);
+        _schedulePublish();
+      });
+      p.stream.error.listen((e) {
+        appLog('element ${widget.videoId}: mpv error: $e');
+      });
+      p.stream.log.listen((e) {
+        if (e.level == 'error' || e.level == 'warn' || e.level == 'fatal') {
+          appLog(
+            'element ${widget.videoId}: mpv ${e.level}: '
+            '${e.prefix}: ${e.text}',
+          );
+          if (e.text.contains('Failed to open')) openFailed = true;
+        }
+      });
+      appLog(
+        'element ${widget.videoId}: mpv opening (hw=$hardwareAcceleration) '
+        'url=$localUrl',
+      );
       // Bound the open: a stalled stream would otherwise leave the surface
       // on its loading spinner forever (the clock never starts).
-      await player
+      await p
           .open(Media(localUrl.toString()), play: widget.autoplay)
           .timeout(_openTimeout);
-      if (!mounted) return;
+      if (!mounted || gen != _mpGeneration || _mp != p) return;
+      appLog(
+        'element ${widget.videoId}: mpv open returned: '
+        'playing=${p.state.playing} buffering=${p.state.buffering}',
+      );
+      var w = p.state.videoParams.w ?? 0;
+      var h = p.state.videoParams.h ?? 0;
+      final sw = Stopwatch()..start();
+      const maxWait = Duration(seconds: 10);
+      while ((w == 0 || h == 0) && sw.elapsed < maxWait && !openFailed) {
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        if (!mounted || gen != _mpGeneration || _mp != p) return;
+        w = p.state.videoParams.w ?? 0;
+        h = p.state.videoParams.h ?? 0;
+      }
+      appLog(
+        'element ${widget.videoId}: mpv videoParams=${w}x$h '
+        'pixfmt=${p.state.videoParams.pixelformat} '
+        'after ${sw.elapsedMilliseconds} ms (hw=$hardwareAcceleration)',
+      );
+      if (w == 0 || h == 0) {
+        if (!openFailed && hardwareAcceleration) {
+          appLog(
+            'element ${widget.videoId}: no video decoded with hardware '
+            'acceleration — retrying software',
+          );
+          if (_mp == p) {
+            _mp = null;
+            _mpVideo = null;
+          }
+          await p.dispose();
+          if (!mounted || gen != _mpGeneration) return;
+          await _openMpv(localUrl, gen, hardwareAcceleration: false);
+          return;
+        }
+        if (_mp == p) {
+          _mp = null;
+          _mpVideo = null;
+        }
+        await p.dispose();
+        if (!mounted || gen != _mpGeneration) return;
+        _failNative(
+          openFailed ? 'mpv failed to open stream' : 'no video decoded',
+        );
+        return;
+      }
       setState(() => _loading = false);
       _schedulePublish();
       unawaited(_applyRemoteState());
@@ -498,7 +589,12 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
         'element ${widget.videoId}: mpv open failed '
         '${e.runtimeType}: $e',
       );
-      if (!mounted) return;
+      if (_mp == player) {
+        _mp = null;
+        _mpVideo = null;
+      }
+      await player?.dispose();
+      if (!mounted || gen != _mpGeneration) return;
       _failNative('mpv open failed');
     }
   }
