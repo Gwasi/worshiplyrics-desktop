@@ -16,13 +16,15 @@ import 'services/app_log.dart';
 import 'services/pending_uploads.dart';
 import 'features/slideshow/audience_main.dart';
 
-/// Windows/Linux platform init: sqflite has no native implementation there
-/// (use the FFI one), and video_player has no Windows build (use the
-/// mpv-based media_kit engine).
+/// Desktop platform init: sqflite has no native implementation on
+/// Windows/Linux (use the FFI one), and media_kit (libmpv) backs slide video
+/// backgrounds on macOS, Windows and Linux.
 void initDesktopPlatformMedia() {
   if (Platform.isWindows || Platform.isLinux) {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
+  }
+  if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
     MediaKit.ensureInitialized();
   }
 }

@@ -32,7 +32,7 @@ class _ProxyTarget {
 ///  1. YouTube's adaptive stream URLs reject FFmpeg's default
 ///     `Range: bytes=0-` and unbounded ranges with HTTP 403. The proxy
 ///     rewrites every range into bounded upstream requests.
-///  2. mpv's FFmpeg TLS backend on Windows has no system CA store, so it
+///  2. mpv's FFmpeg TLS backend on Windows/macOS has no system CA store, so it
 ///     cannot verify HTTPS streams unless given `--tls-ca-file`. Dart's HTTP
 ///     client already trusts the bundled Mozilla roots, so upstream TLS happens
 ///     in Dart and mpv only sees plain HTTP on loopback.

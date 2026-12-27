@@ -144,7 +144,7 @@ class _PresentationStageState extends State<PresentationStage> {
     if (youtubeId != null) {
       return [
         // Native playback: YouTube stream extracted and played muted/looping
-        // via video_player (no webview); dimmed thumbnail on failure.
+        // via libmpv (no webview); dimmed thumbnail on failure.
         Positioned.fill(
           child: VideoBackground(
             url: url,
@@ -157,7 +157,7 @@ class _PresentationStageState extends State<PresentationStage> {
     }
     if (_isVideoFileUrl(url)) {
       // The web plays mp4/webm/ogg/mov backgrounds through a muted <video>;
-      // native equivalent: video_player, muted + looping.
+      // native equivalent: libmpv, muted + looping.
       return [Positioned.fill(child: VideoBackground(url: url))];
     }
     return [Positioned.fill(child: ClipRect(child: _KenBurnsImage(url: url)))];

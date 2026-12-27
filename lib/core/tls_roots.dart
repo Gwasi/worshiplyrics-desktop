@@ -9,8 +9,9 @@ bool _installed = false;
 
 /// Filesystem path of the bundled CA bundle written for libmpv at startup.
 ///
-/// FFmpeg's Windows TLS backends used by media_kit's libmpv have no default CA
-/// store, so mpv must be told to load this bundle (`--tls-ca-file`).
+/// FFmpeg's TLS backends (mbedtls) in media_kit's libmpv builds for Windows
+/// and macOS have no default CA store, so mpv must be told to load this
+/// bundle (`--tls-ca-file`).
 String? bundledCaFilePath;
 
 /// Adds the bundled Mozilla public root CAs to Dart's default TLS context.
@@ -25,13 +26,14 @@ String? bundledCaFilePath;
 /// same way; roots from the system store (e.g. corporate/antivirus proxies)
 /// stay trusted because the default context still includes them.
 ///
-/// The same bundle is also written to a temp file on Windows so libmpv's
-/// FFmpeg TLS backend can verify HTTPS streams (it has no system CA store).
+/// The same bundle is also written to a temp file on Windows and macOS so
+/// libmpv's FFmpeg TLS backend can verify HTTPS streams (it has no system CA
+/// store).
 Future<void> installBundledRootCertificates() async {
   if (_installed) return;
   try {
     final pem = await rootBundle.loadString('assets/certs/cacert.pem');
-    if (Platform.isWindows) {
+    if (Platform.isWindows || Platform.isMacOS) {
       try {
         final file = File(
           '${Directory.systemTemp.path}'
