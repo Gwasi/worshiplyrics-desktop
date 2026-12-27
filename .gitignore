@@ -14,7 +14,8 @@ dist/
 
 # macOS
 .DS_Store
-**/xcshareddata/
+macos/Runner.xcodeproj/project.xcworkspace/xcshareddata/
+macos/Runner.xcworkspace/xcshareddata/
 macos/Flutter/ephemeral/
 macos/Pods/
 macos/Podfile.lock
