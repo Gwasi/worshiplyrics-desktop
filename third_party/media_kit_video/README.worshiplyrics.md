@@ -28,4 +28,19 @@ display) presentation. Upstream's Windows plugin keeps a single static
   per-HWND map (platform thread only) so every engine keeps its own task queue
   and restores only its own window procedure.
 
+`windows/video_output_manager.{h,cc}`:
+
+- `RenderThreadPool()` returns one process-wide single-worker `ThreadPool`
+  shared by every engine's `VideoOutputManager` (intentionally leaked so it
+  outlives detached manager threads during engine shutdown). Upstream keeps one
+  pool per `VideoOutputManager`; with the audience engine that puts two threads
+  in ANGLE/EGL/libmpv at once, which the header's own thread-safety note warns
+  against and which crashes on concurrent create/resize (media-kit#1383).
+
+`windows/angle_surface_manager.cc`:
+
+- `SetSize` and the destructor hold the surface's Win32 mutex while D3D/EGL
+  resources are recreated or torn down, keeping Flutter's raster-thread
+  `Read` from touching textures mid-recreation.
+
 Everything else is unchanged from the published 2.0.1 package.

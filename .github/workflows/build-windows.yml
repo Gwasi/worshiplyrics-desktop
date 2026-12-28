@@ -12,9 +12,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Flutter 3.50.x on Windows has an ANGLE regression (flutter/flutter
+      # #197347 / #197238) that crashes apps running a second FlutterEngine
+      # in-process, i.e. Present on External Display. 3.52.0-0.2.pre carries
+      # the fixed ANGLE (41c0f6c4); return to stable once the next stable
+      # release includes it.
       - uses: subosito/flutter-action@v2
         with:
-          channel: stable
+          channel: beta
+          flutter-version: 3.52.0-0.2.pre
 
       - run: flutter pub get
 
@@ -69,9 +75,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Same ANGLE fix as the x64 job above (flutter/flutter#197347).
       - uses: subosito/flutter-action@v2
         with:
-          channel: stable
+          channel: beta
+          flutter-version: 3.52.0-0.2.pre
           # The Windows Flutter SDK is published x64-only; it runs under x64
           # emulation on Windows 11 Arm and targets windows-arm64 through
           # FLUTTER_HOST_ARCH below. (Letting the action auto-pick ARM64 fails:

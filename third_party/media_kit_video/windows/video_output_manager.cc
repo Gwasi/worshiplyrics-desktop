@@ -8,6 +8,14 @@
 
 #include "video_output_manager.h"
 
+// WorshipLyrics patch: one render worker for the whole process, shared by
+// every engine's VideoOutputManager. Intentionally leaked so the worker keeps
+// draining tasks posted by detached manager threads during engine shutdown.
+ThreadPool* VideoOutputManager::RenderThreadPool() {
+  static ThreadPool* pool = new ThreadPool(1);
+  return pool;
+}
+
 VideoOutputManager::VideoOutputManager(
     flutter::PluginRegistrarWindows* registrar)
     : registrar_(registrar) {}
@@ -20,7 +28,7 @@ void VideoOutputManager::Create(
     std::lock_guard<std::mutex> lock(mutex_);
     if (video_outputs_.find(handle) == video_outputs_.end()) {
       auto instance = std::make_unique<VideoOutput>(
-          handle, configuration, registrar_, thread_pool_.get());
+          handle, configuration, registrar_, RenderThreadPool());
       instance->SetTextureUpdateCallback(texture_update_callback);
       video_outputs_.insert(std::make_pair(handle, std::move(instance)));
     }

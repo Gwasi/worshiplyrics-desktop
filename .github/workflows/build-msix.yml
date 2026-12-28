@@ -31,9 +31,15 @@ jobs:
             exit 1
           }
 
+      # Flutter 3.50.x on Windows has an ANGLE regression (flutter/flutter
+      # #197347 / #197238) that crashes apps running a second FlutterEngine
+      # in-process, i.e. Present on External Display. 3.52.0-0.2.pre carries
+      # the fixed ANGLE (41c0f6c4); return to stable once the next stable
+      # release includes it.
       - uses: subosito/flutter-action@v2
         with:
-          channel: stable
+          channel: beta
+          flutter-version: 3.52.0-0.2.pre
 
       - run: flutter pub get
 

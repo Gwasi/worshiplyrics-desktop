@@ -32,19 +32,31 @@ ANGLESurfaceManager::ANGLESurfaceManager(int32_t width, int32_t height)
 }
 
 ANGLESurfaceManager::~ANGLESurfaceManager() {
+  // |Read| runs on Flutter's raster thread; keep it out while the D3D/EGL
+  // resources are torn down.
+  ::WaitForSingleObject(mutex_, INFINITE);
   CleanUp(true);
+  instance_count_--;
   ::ReleaseMutex(mutex_);
   ::CloseHandle(mutex_);
-  instance_count_--;
 }
 
 void ANGLESurfaceManager::SetSize(int32_t width, int32_t height) {
   if (width == width_ && height == height_) {
     return;
   }
+  // |Read| runs on Flutter's raster thread; keep it out while the textures
+  // and EGL surface are recreated.
+  ::WaitForSingleObject(mutex_, INFINITE);
   width_ = width;
   height_ = height;
-  Create();
+  try {
+    Create();
+  } catch (...) {
+    ::ReleaseMutex(mutex_);
+    throw;
+  }
+  ::ReleaseMutex(mutex_);
 }
 
 void ANGLESurfaceManager::Draw(std::function<void()> callback) {

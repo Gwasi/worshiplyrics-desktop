@@ -2,8 +2,30 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
+#include <cstdio>
+
 #include "flutter_window.h"
+#include "runner_log.h"
 #include "utils.h"
+
+namespace {
+
+// Last-resort crash breadcrumb: native crashes never reach Dart, so record
+// the exception code and faulting address in the shared log.
+LONG WINAPI LogUnhandledException(EXCEPTION_POINTERS* info) {
+  if (info != nullptr && info->ExceptionRecord != nullptr) {
+    char message[160];
+    std::snprintf(
+        message, sizeof(message),
+        "fatal: unhandled exception 0x%08lX at %p",
+        static_cast<unsigned long>(info->ExceptionRecord->ExceptionCode),
+        info->ExceptionRecord->ExceptionAddress);
+    RunnerLog(message);
+  }
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+
+}  // namespace
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
@@ -16,6 +38,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // Initialize COM, so that it is available for use in the library and/or
   // plugins.
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+  ::SetUnhandledExceptionFilter(LogUnhandledException);
 
   flutter::DartProject project(L"data");
 

@@ -77,7 +77,13 @@ class VideoOutputManager {
   // Creating a |ThreadPool| with maximum number of worker threads as 1, ensures
   // that all the posted tasks are performed on a single thread orderly. This
   // also makes usage of any |std::mutex| unnecessary (for the good).
-  std::unique_ptr<ThreadPool> thread_pool_ = std::make_unique<ThreadPool>(1);
+  //
+  // WorshipLyrics patch: the pool is process-wide (see RenderThreadPool in
+  // video_output_manager.cc) instead of one pool per VideoOutputManager.
+  // The audience window runs a second engine with its own VideoOutputManager;
+  // independent pools would let two threads drive ANGLE/EGL/mpv concurrently
+  // and crash (media-kit#1383). All engines share this single worker thread.
+  static ThreadPool* RenderThreadPool();
   flutter::PluginRegistrarWindows* registrar_ = nullptr;
   std::unordered_map<int64_t, std::unique_ptr<VideoOutput>> video_outputs_ = {};
 };
