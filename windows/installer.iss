@@ -4,14 +4,14 @@
 
 [Setup]
 AppName=WorshipLyrics
-AppVersion=1.0.4
+AppVersion=1.0.5
 AppPublisher=WorshipLyrics.me
 AppPublisherURL=https://worshiplyrics.me
 DefaultDirName={autopf}\WorshipLyrics
 DefaultGroupName=WorshipLyrics
 UninstallDisplayIcon={app}\WorshipLyrics.exe
 OutputDir=..\dist
-OutputBaseFilename=WorshipLyrics-1.0.4-windows-x64-setup
+OutputBaseFilename=WorshipLyrics-1.0.5-windows-x64-setup
 Compression=lzma2
 SolidCompression=yes
 ArchitecturesInstallIn64BitMode=x64compatible
