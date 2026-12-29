@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../services/app_log.dart';
+import '../services/media_player_registry.dart';
 import '../services/mpv_setup.dart';
 import '../services/mpv_stream_proxy.dart';
 import '../services/youtube_stream.dart';
@@ -71,7 +72,7 @@ class _VideoBackgroundState extends State<VideoBackground> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.url != widget.url) {
       _generation++;
-      _mp?.dispose();
+      MediaPlayerRegistry.dispose(_mp);
       _mp = null;
       _mpVideo = null;
       _failed = false;
@@ -124,7 +125,7 @@ class _VideoBackgroundState extends State<VideoBackground> {
     final gen = generation ?? _generation;
     Player? p;
     try {
-      p = Player();
+      p = MediaPlayerRegistry.create();
       _mp = p;
       _mpVideo = VideoController(
         p,
@@ -154,7 +155,7 @@ class _VideoBackgroundState extends State<VideoBackground> {
         if (_mp == p) {
           _mp = null;
           _mpVideo = null;
-          await p.dispose();
+          await MediaPlayerRegistry.dispose(p);
         }
         return;
       }
@@ -183,7 +184,7 @@ class _VideoBackgroundState extends State<VideoBackground> {
             _mp = null;
             _mpVideo = null;
           }
-          await p.dispose();
+          await MediaPlayerRegistry.dispose(p);
           if (mounted && gen == _generation) setState(() => _failed = true);
           return;
         }
@@ -193,7 +194,7 @@ class _VideoBackgroundState extends State<VideoBackground> {
             _mp = null;
             _mpVideo = null;
           }
-          await p.dispose();
+          await MediaPlayerRegistry.dispose(p);
           if (!mounted || gen != _generation) return;
           await _playWithMediaKit(url,
               hardwareAcceleration: false, generation: gen);
@@ -204,13 +205,13 @@ class _VideoBackgroundState extends State<VideoBackground> {
           _mp = null;
           _mpVideo = null;
         }
-        await p.dispose();
+        await MediaPlayerRegistry.dispose(p);
         if (mounted && gen == _generation) setState(() => _failed = true);
       }
     } catch (e, st) {
       if (gen != _generation) return; // stale attempt after slide switch
       debugLog('media_kit background failed: $e\n$st');
-      await p?.dispose();
+      await MediaPlayerRegistry.dispose(p);
       if (_mp == p) {
         _mp = null;
         _mpVideo = null;
@@ -225,7 +226,7 @@ class _VideoBackgroundState extends State<VideoBackground> {
   @override
   void dispose() {
     _generation++;
-    _mp?.dispose();
+    MediaPlayerRegistry.dispose(_mp);
     _mp = null;
     _mpVideo = null;
     super.dispose();

@@ -16,7 +16,12 @@ class AppDelegate: FlutterAppDelegate {
   private var audienceEngine: FlutterEngine?
   private var audienceWindow: NSWindow?
   private var audienceStateChannel: FlutterMethodChannel?
+  private var audienceLifecycleChannel: FlutterMethodChannel?
+  private var mainLifecycleChannel: FlutterMethodChannel?
   private var audienceReady = false
+  private var closingAudience = false
+  private var quitCleanupStarted = false
+  private var quitCleanupFinished = false
   private var lastSync: [String: Any]?
   // Video transport commands (play/pause/seek) issued before the audience
   // Dart side is ready — flushed once it reports ready.
@@ -33,6 +38,10 @@ class AppDelegate: FlutterAppDelegate {
   /// Called from MainFlutterWindow once the main FlutterViewController
   /// exists (channels must be registered before Dart invokes them).
   func registerChannels(for flutterVC: FlutterViewController) {
+    mainLifecycleChannel = FlutterMethodChannel(
+      name: "com.worshiplyrics/app_lifecycle",
+      binaryMessenger: flutterVC.engine.binaryMessenger)
+
     let channel = FlutterMethodChannel(
       name: "com.worshiplyrics/audience",
       binaryMessenger: flutterVC.engine.binaryMessenger)
@@ -47,8 +56,7 @@ class AppDelegate: FlutterAppDelegate {
         self.forwardVideo(call.arguments)
         result(true)
       case "close":
-        self.closeAudience()
-        result(true)
+        self.closeAudience { result(true) }
       default:
         result(FlutterMethodNotImplemented)
       }
@@ -88,6 +96,10 @@ class AppDelegate: FlutterAppDelegate {
   }
 
   private func openAudience() -> Bool {
+    if closingAudience {
+      NSLog("[audience] open ignored — previous window is still closing")
+      return false
+    }
     guard audienceWindow == nil else {
       NSLog("[audience] open ignored — window already exists")
       return true
@@ -95,6 +107,9 @@ class AppDelegate: FlutterAppDelegate {
     NSLog("[audience] open: creating engine")
 
     let engine = FlutterEngine(name: "audience", project: nil)
+    let lifecycleChannel = FlutterMethodChannel(
+      name: "com.worshiplyrics/app_lifecycle",
+      binaryMessenger: engine.binaryMessenger)
     let stateChannel = FlutterMethodChannel(
       name: "com.worshiplyrics/audience_state",
       binaryMessenger: engine.binaryMessenger)
@@ -159,6 +174,7 @@ class AppDelegate: FlutterAppDelegate {
     audienceEngine = engine
     audienceWindow = window
     audienceStateChannel = stateChannel
+    audienceLifecycleChannel = lifecycleChannel
     audienceReady = false
     lastSync = nil
     pendingVideo.removeAll()
@@ -208,16 +224,104 @@ class AppDelegate: FlutterAppDelegate {
     }
   }
 
-  private func closeAudience() {
+  /// Asks every Dart isolate to dispose its media_kit players before its
+  /// engine shuts down. libmpv's worker threads must not invoke media_kit's
+  /// Dart FFI wakeup callback once the isolate starts tearing down.
+  private func disposeMedia(
+    in channels: [FlutterMethodChannel],
+    timeout: TimeInterval = 3.0,
+    completion: @escaping () -> Void
+  ) {
+    guard !channels.isEmpty else {
+      completion()
+      return
+    }
+    let group = DispatchGroup()
+    let lock = NSLock()
+    var finished = false
+    let finish = {
+      lock.lock()
+      let alreadyFinished = finished
+      finished = true
+      lock.unlock()
+      if !alreadyFinished {
+        DispatchQueue.main.async(execute: completion)
+      }
+    }
+    for channel in channels {
+      group.enter()
+      channel.invokeMethod("disposeMedia", arguments: nil) { _ in
+        group.leave()
+      }
+    }
+    group.notify(queue: .main) { finish() }
+    DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { finish() }
+  }
+
+  private func closeAudience(completion: (() -> Void)? = nil) {
+    guard let engine = audienceEngine, let window = audienceWindow else {
+      completion?()
+      return
+    }
+    if closingAudience {
+      completion?()
+      return
+    }
+    closingAudience = true
     NSLog("[audience] close")
-    audienceWindow?.close()
-    audienceEngine?.shutDownEngine()
-    audienceWindow = nil
-    audienceEngine = nil
-    audienceStateChannel = nil
-    audienceReady = false
-    lastSync = nil
-    pendingVideo.removeAll()
+    let channels = audienceLifecycleChannel.map { [$0] } ?? []
+    disposeMedia(in: channels, timeout: 2.0) { [weak self] in
+      guard let self else {
+        engine.shutDownEngine()
+        completion?()
+        return
+      }
+      window.close()
+      if self.audienceEngine === engine {
+        self.audienceWindow = nil
+        self.audienceEngine = nil
+        self.audienceStateChannel = nil
+        self.audienceLifecycleChannel = nil
+        self.audienceReady = false
+        self.lastSync = nil
+        self.pendingVideo.removeAll()
+      }
+      engine.shutDownEngine()
+      self.closingAudience = false
+      completion?()
+    }
+  }
+
+  override func applicationShouldTerminate(
+    _ sender: NSApplication
+  ) -> NSApplication.TerminateReply {
+    if quitCleanupFinished {
+      return .terminateNow
+    }
+    if quitCleanupStarted {
+      return .terminateLater
+    }
+    var channels: [FlutterMethodChannel] = []
+    if let channel = mainLifecycleChannel {
+      channels.append(channel)
+    }
+    if let channel = audienceLifecycleChannel {
+      channels.append(channel)
+    }
+    guard !channels.isEmpty else {
+      quitCleanupFinished = true
+      return .terminateNow
+    }
+    quitCleanupStarted = true
+    NSLog("[lifecycle] quit requested — disposing media in \(channels.count) engine(s)")
+    disposeMedia(in: channels) { [weak self] in
+      guard let self else { return }
+      self.quitCleanupStarted = false
+      self.quitCleanupFinished = true
+      NSLog("[lifecycle] media cleanup finished — terminating")
+      sender.reply(toApplicationShouldTerminate: true)
+    }
+    return .terminateLater
   }
 
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

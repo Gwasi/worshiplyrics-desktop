@@ -11,6 +11,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../services/app_log.dart';
+import '../services/media_player_registry.dart';
 import '../services/mpv_setup.dart';
 import '../services/mpv_stream_proxy.dart';
 import '../services/youtube_stream.dart';
@@ -172,7 +173,7 @@ class _YouTubeEmbedPlayerState extends State<YouTubeEmbedPlayer> {
     final localUrl = await MpvStreamProxy.instance.localUrl(url);
     if (!mounted) return;
     try {
-      final p = Player();
+      final p = MediaPlayerRegistry.create();
       _mp = p;
       _mpVideo = VideoController(p);
       await configureMpvTls(p);
@@ -181,7 +182,7 @@ class _YouTubeEmbedPlayerState extends State<YouTubeEmbedPlayer> {
           .timeout(_openTimeout);
       if (mounted) setState(() {});
     } catch (_) {
-      _mp?.dispose();
+      MediaPlayerRegistry.dispose(_mp);
       _mp = null;
     }
   }
@@ -192,7 +193,8 @@ class _YouTubeEmbedPlayerState extends State<YouTubeEmbedPlayer> {
       widget.controller?._attached = null;
     }
     _pollTimer?.cancel();
-    _mp?.dispose();
+    MediaPlayerRegistry.dispose(_mp);
+    _mp = null;
     _server?.close(force: true);
     super.dispose();
   }

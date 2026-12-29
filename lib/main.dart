@@ -13,6 +13,7 @@ import 'core/tls_roots.dart';
 import 'data/local_db.dart';
 import 'data/sync_service.dart';
 import 'services/app_log.dart';
+import 'services/media_player_registry.dart';
 import 'services/pending_uploads.dart';
 import 'features/slideshow/audience_main.dart';
 
@@ -32,6 +33,8 @@ void initDesktopPlatformMedia() {
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   initDesktopPlatformMedia();
+  // macOS asks each live engine to release media_kit players before shutdown.
+  if (Platform.isMacOS) MediaPlayerRegistry.installQuitHandler();
   await installBundledRootCertificates();
   await Supabase.initialize(
     url: SupabaseConfig.url,
@@ -65,6 +68,7 @@ Future<void> audienceMain() async {
   WidgetsFlutterBinding.ensureInitialized();
   appLog('audience: entry start (os=${Platform.operatingSystem})');
   initDesktopPlatformMedia();
+  if (Platform.isMacOS) MediaPlayerRegistry.installQuitHandler();
   await installBundledRootCertificates();
   await Supabase.initialize(
     url: SupabaseConfig.url,

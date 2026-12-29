@@ -10,6 +10,7 @@ import 'package:video_player/video_player.dart' as vp;
 
 import '../services/app_log.dart';
 import '../services/audience_session.dart';
+import '../services/media_player_registry.dart';
 import '../services/mpv_setup.dart';
 import '../services/mpv_stream_proxy.dart';
 import '../services/youtube_stream.dart';
@@ -313,7 +314,7 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
     _vc?.removeListener(_onVideoPlayerChanged);
     _vc?.dispose();
     _vc = null;
-    _mp?.dispose();
+    MediaPlayerRegistry.dispose(_mp);
     _mp = null;
     _mpVideo = null;
     _playing = false;
@@ -479,7 +480,7 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
     if (!mounted || gen != _mpGeneration) return;
     Player? player;
     try {
-      final p = Player();
+      final p = MediaPlayerRegistry.create();
       player = p;
       final video = VideoController(
         p,
@@ -565,7 +566,7 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
             _mp = null;
             _mpVideo = null;
           }
-          await p.dispose();
+          await MediaPlayerRegistry.dispose(p);
           if (!mounted || gen != _mpGeneration) return;
           await _openMpv(localUrl, gen, hardwareAcceleration: false);
           return;
@@ -574,7 +575,7 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
           _mp = null;
           _mpVideo = null;
         }
-        await p.dispose();
+        await MediaPlayerRegistry.dispose(p);
         if (!mounted || gen != _mpGeneration) return;
         _failNative(
           openFailed ? 'mpv failed to open stream' : 'no video decoded',
@@ -593,7 +594,7 @@ class _YouTubeVideoSurfaceState extends State<YouTubeVideoSurface> {
         _mp = null;
         _mpVideo = null;
       }
-      await player?.dispose();
+      await MediaPlayerRegistry.dispose(player);
       if (!mounted || gen != _mpGeneration) return;
       _failNative('mpv open failed');
     }

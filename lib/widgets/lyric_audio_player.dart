@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:video_player/video_player.dart';
 
+import '../services/media_player_registry.dart';
 import '../services/mpv_setup.dart';
 import '../services/mpv_stream_proxy.dart';
 import '../services/youtube_stream.dart';
@@ -91,7 +92,7 @@ class _LyricAudioPlayerState extends State<LyricAudioPlayer>
     _controller?.removeListener(_onTick);
     _controller?.dispose();
     _controller = null;
-    _mp?.dispose();
+    MediaPlayerRegistry.dispose(_mp);
     _mp = null;
     _spin.stop();
   }
@@ -183,7 +184,7 @@ class _LyricAudioPlayerState extends State<LyricAudioPlayer>
       if (!mounted) return;
       final localUrl = await MpvStreamProxy.instance.localUrl(url);
       if (!mounted) return;
-      final p = Player();
+      final p = MediaPlayerRegistry.create();
       _mp = p;
       await configureMpvTls(p);
       p.stream.position.listen((d) {
@@ -203,7 +204,7 @@ class _LyricAudioPlayerState extends State<LyricAudioPlayer>
       });
       await p.open(Media(localUrl.toString()), play: true).timeout(_openTimeout);
       if (!mounted) {
-        p.dispose();
+        MediaPlayerRegistry.dispose(p);
         _mp = null;
         return;
       }
